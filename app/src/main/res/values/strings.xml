@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">双模键盘</string>
+    <string name="run_check">开始设备检测</string>
+    <string name="check_hint">点击按钮，检测本机是否支持蓝牙 HID 和 USB 有线 HID。</string>
+</resources>
