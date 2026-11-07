@@ -22,3 +22,75 @@ jobs:
         with:
           name: dual-mode-keyboard-debug
           path: app/build/outputs/apk/debug/*.apk
+
+  # 电脑接收程序：Windows / Linux 在 Ubuntu 上交叉编译，macOS（cgo）在 macOS 上编译
+  pc-receiver:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pc-receiver
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pc-receiver/go.mod
+          cache: false
+      - run: go vet ./... && go test -race ./...
+      - name: Build
+        run: |
+          set -e
+          V="${GITHUB_SHA::7}"
+          mkdir -p dist
+          for t in windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
+            os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go vet .
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$V" \
+              -o "dist/dualkeyboard-receiver-$os-$arch$ext" .
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-receiver-win-linux
+          path: pc-receiver/dist/*
+
+  pc-receiver-macos:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: pc-receiver
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: pc-receiver/go.mod
+          cache: false
+      - run: go vet ./... && go test ./...
+      - name: Build universal binary
+        run: |
+          set -e
+          V="${GITHUB_SHA::7}"
+          mkdir -p dist
+          for arch in arm64 amd64; do
+            CGO_ENABLED=1 GOARCH=$arch MACOSX_DEPLOYMENT_TARGET=11.0 \
+              go build -trimpath -ldflags "-s -w -X main.version=$V" -o "dist/rx-$arch" .
+          done
+          lipo -create -output dist/dualkeyboard-receiver-macos dist/rx-arm64 dist/rx-amd64
+          rm dist/rx-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-receiver-macos
+          path: pc-receiver/dist/*
+
+  # 把三端合并成一个下载包
+  pc-receiver-bundle:
+    needs: [pc-receiver, pc-receiver-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pc-receiver-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-receiver
+          path: dist/*
