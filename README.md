@@ -16,7 +16,7 @@
 
 1. **可行性检查 + 项目骨架**（完成）：App 内“设备检测”页，`scripts/check_device.sh` 通过 adb 检测
 2. **蓝牙模式**（当前）：配对、全键盘、触控板手势、鼠标按键
-3. 有线模式（root）：USB gadget 创建与切换
+3. **有线模式（root）**：在系统 USB gadget 上追加 hid.kbd / hid.mouse / hid.media 三个功能，保留 adb；顶部“蓝牙/有线”按钮切换
 4. 自定义快捷键、多媒体键、布局与设置，打包 APK
 
 ## 构建

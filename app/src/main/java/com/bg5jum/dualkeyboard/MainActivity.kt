@@ -29,11 +29,13 @@ import com.bg5jum.dualkeyboard.hid.MouseButton
 import com.bg5jum.dualkeyboard.input.InputController
 import com.bg5jum.dualkeyboard.ui.KeyboardView
 import com.bg5jum.dualkeyboard.ui.TouchpadView
+import com.bg5jum.dualkeyboard.usb.UsbHidTransport
+import com.bg5jum.dualkeyboard.usb.WiredMode
 
 class MainActivity : AppCompatActivity() {
 
     private val bt = BluetoothHidTransport
-    private val input = InputController { bt }
+    private val input = InputController { if (WiredMode.enabled) UsbHidTransport else bt }
 
     private lateinit var status: TextView
     private lateinit var pointerArea: View
@@ -41,9 +43,11 @@ class MainActivity : AppCompatActivity() {
     private var viewMode = 0 // 0 两者，1 仅键盘，2 仅触控板
 
     private val stateListener: (State) -> Unit = { updateStatus(it) }
+    private val usbListener: (UsbHidTransport.Status) -> Unit = { updateWiredStatus(it) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WiredMode.load(this)
         setContentView(R.layout.activity_main)
         applyInsets()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -60,11 +64,14 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.viewMode).setOnClickListener { cycleViewMode(it as Button) }
 
+        findViewById<Button>(R.id.wired).setOnClickListener { setWired(!WiredMode.enabled) }
+        refreshWiredButton()
+
         ensurePermissionsThenStart()
     }
 
-    override fun onStart() { super.onStart(); bt.addListener(stateListener) }
-    override fun onStop() { bt.removeListener(stateListener); super.onStop() }
+    override fun onStart() { super.onStart(); bt.addListener(stateListener); UsbHidTransport.addListener(usbListener) }
+    override fun onStop() { bt.removeListener(stateListener); UsbHidTransport.removeListener(usbListener); super.onStop() }
     override fun onPause() { input.releaseAll(); super.onPause() }
 
     // ---------- 界面 ----------
@@ -102,6 +109,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus(s: State) {
+        if (WiredMode.enabled) return
         status.text = when (s) {
             State.IDLE -> "蓝牙未就绪（请打开蓝牙）"
             State.UNSUPPORTED -> "本机系统不支持蓝牙 HID"
@@ -115,6 +123,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- 蓝牙 ----------
 
     private fun ensurePermissionsThenStart() {
+        if (WiredMode.enabled) { UsbHidTransport.start(this); return }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val perms = mutableListOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
@@ -139,6 +148,7 @@ class MainActivity : AppCompatActivity() {
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun showConnectDialog() {
+        if (WiredMode.enabled) { showWiredDialog(); return }
         if (bt.state == State.IDLE) HidService.start(this)
         if (bt.state == State.UNSUPPORTED) {
             Toast.makeText(this, "本机不支持蓝牙 HID，请点“检测”查看详情", Toast.LENGTH_LONG).show(); return
@@ -166,6 +176,52 @@ class MainActivity : AppCompatActivity() {
         startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
             .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120))
         toast("现在在电脑的蓝牙设置里添加设备，选择本机名称。配对后会自动连接")
+    }
+
+    // ---------- 有线（USB，需要 root） ----------
+
+    /** 切换有线模式：有线时停止蓝牙前台服务，只用 USB；切回时恢复系统 USB 配置。 */
+    private fun setWired(on: Boolean) {
+        input.releaseAll()
+        WiredMode.set(this, on)
+        refreshWiredButton()
+        if (on) {
+            startService(Intent(this, HidService::class.java).setAction(HidService.ACTION_STOP))
+            UsbHidTransport.start(this)
+            updateWiredStatus(UsbHidTransport.status)
+        } else {
+            UsbHidTransport.stop(restoreUsb = true)
+            ensurePermissionsThenStart()
+            updateStatus(bt.state)
+        }
+    }
+
+    private fun refreshWiredButton() {
+        findViewById<Button>(R.id.wired).text = if (WiredMode.enabled) "有线" else "蓝牙"
+    }
+
+    private fun updateWiredStatus(s: UsbHidTransport.Status) {
+        if (!WiredMode.enabled) return
+        status.text = when (s) {
+            UsbHidTransport.Status.Off -> "有线模式未启动，点“连接”"
+            UsbHidTransport.Status.Starting -> "正在创建 USB HID（请允许 root）…"
+            is UsbHidTransport.Status.Ready ->
+                if (s.hostConfigured) "有线已连接，可以输入" else "有线就绪，请用数据线连接电脑"
+            is UsbHidTransport.Status.Failed -> "有线失败：${s.reason}"
+        }
+    }
+
+    private fun showWiredDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("有线连接（USB）")
+            .setItems(arrayOf("🔄 重新创建 USB HID", "↩ 恢复系统 USB 设置（移除 HID）", "📶 改回蓝牙模式")) { _, i ->
+                when (i) {
+                    0 -> { UsbHidTransport.stop(restoreUsb = false); UsbHidTransport.start(this) }
+                    1 -> UsbHidTransport.stop(restoreUsb = true)
+                    2 -> setWired(false)
+                }
+            }
+            .show()
     }
 
     // ---------- 工具 ----------

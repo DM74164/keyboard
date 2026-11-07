@@ -37,4 +37,20 @@ class HidReportsTest {
         assertEquals(d.size, i)
         assertEquals(0, depth)
     }
+
+    @Test fun usbDescriptorsHaveNoReportId() {
+        listOf(HidDescriptor.USB_KEYBOARD, HidDescriptor.USB_MOUSE, HidDescriptor.USB_CONSUMER).forEach { d ->
+            var i = 0
+            while (i < d.size) {
+                val p = d[i].toInt() and 0xFF
+                org.junit.Assert.assertNotEquals(0x85, p and 0xFC)
+                i += 1 + (if (p and 3 == 3) 4 else p and 3)
+            }
+        }
+        // 蓝牙描述符 = 三个 USB 描述符 + 每个 2 字节 Report ID
+        assertEquals(
+            HidDescriptor.USB_KEYBOARD.size + HidDescriptor.USB_MOUSE.size + HidDescriptor.USB_CONSUMER.size + 6,
+            HidDescriptor.DESCRIPTOR.size,
+        )
+    }
 }
