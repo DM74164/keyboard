@@ -16,12 +16,16 @@ import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import androidx.core.content.ContextCompat
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport.State
 import com.bg5jum.dualkeyboard.hid.HidDescriptor
 import com.bg5jum.dualkeyboard.hid.HidTransport
@@ -188,6 +192,14 @@ object BleHidTransport : HidTransport {
     fun start(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        wantRunning = true
+        if (!receiverRegistered) {
+            ContextCompat.registerReceiver(
+                ctx, btStateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            receiverRegistered = true
+        }
         if (server != null) { if (host == null) startAdvertising(); return }
         val bm = ctx.getSystemService(BluetoothManager::class.java)
         val a = bm?.adapter
@@ -444,11 +456,18 @@ object BleHidTransport : HidTransport {
         val p = queue.removeFirstOrNull() ?: return
         val ch = inputReports[p.id] ?: return pump()
         staticValues[ch] = p.data
-        val ok = if (Build.VERSION.SDK_INT >= 33) {
-            s.notifyCharacteristicChanged(d, ch, false, p.data) == BluetoothStatusCodes.SUCCESS
-        } else {
-            ch.value = p.data
-            s.notifyCharacteristicChanged(d, ch, false)
+        val ok = try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                s.notifyCharacteristicChanged(d, ch, false, p.data) == BluetoothStatusCodes.SUCCESS
+            } else {
+                ch.value = p.data
+                s.notifyCharacteristicChanged(d, ch, false)
+            }
+        } catch (e: Exception) {
+            // 蓝牙被关闭或系统蓝牙进程重启时会抛 DeadObjectException
+            BtLog.i("BLE: 发送异常 $e，重置")
+            teardown()
+            return
         }
         if (ok) {
             notifyBusy = true
@@ -466,17 +485,42 @@ object BleHidTransport : HidTransport {
     }
 
     fun disconnect() {
-        host?.let { server?.cancelConnection(it) }
+        try { host?.let { server?.cancelConnection(it) } } catch (e: Exception) { BtLog.i("BLE: disconnect $e") }
     }
 
     override fun close() {
-        stopAdvertising()
+        wantRunning = false
+        teardown()
+    }
+
+    /** 释放 GATT 服务器和广播；蓝牙关闭时也走这里，此时系统接口可能已失效，全部容错。 */
+    private fun teardown() {
+        try { stopAdvertising() } catch (e: Exception) { advertising = false }
         disconnect()
         resetQueue()
         try { server?.close() } catch (e: Exception) { BtLog.i("BLE: close $e") }
         server = null; host = null; advertiser = null
         advertiseWithName = true
         setState(State.IDLE)
+    }
+
+    /** 服务应当运行（前台服务已启动且处于 BLE 模式）。蓝牙重新打开时据此自动恢复。 */
+    private var wantRunning = false
+    private var receiverRegistered = false
+
+    private val btStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> if (server != null) {
+                    BtLog.i("BLE: 蓝牙已关闭")
+                    teardown()
+                }
+                BluetoothAdapter.STATE_ON -> if (wantRunning && server == null) {
+                    BtLog.i("BLE: 蓝牙已打开，重新启动")
+                    appContext?.let { start(it) }
+                }
+            }
+        }
     }
 
     private fun ByteArray.hex() = joinToString(" ") { "%02x".format(it) }
