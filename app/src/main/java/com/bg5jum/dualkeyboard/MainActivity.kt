@@ -23,6 +23,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport.State
+import com.bg5jum.dualkeyboard.bt.HidService
 import com.bg5jum.dualkeyboard.diag.DiagnosticsActivity
 import com.bg5jum.dualkeyboard.hid.MouseButton
 import com.bg5jum.dualkeyboard.input.InputController
@@ -115,27 +116,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensurePermissionsThenStart() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val perms = arrayOf(
+            val perms = mutableListOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.BLUETOOTH_ADVERTISE,
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) perms += Manifest.permission.POST_NOTIFICATIONS
             val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
             if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), REQ_BT); return }
         }
-        bt.start(this)
+        HidService.start(this)
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         if (code != REQ_BT) return
-        if (results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED }) bt.start(this)
-        else status.text = "需要“附近设备”权限才能使用蓝牙"
+        // 通知权限可以拒绝，只要求蓝牙权限
+        val btOk = perms.indices.filter { perms[it] != Manifest.permission.POST_NOTIFICATIONS }
+            .all { results.getOrNull(it) == PackageManager.PERMISSION_GRANTED }
+        if (btOk) HidService.start(this) else status.text = "需要“附近设备”权限才能使用蓝牙"
     }
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun showConnectDialog() {
-        if (bt.state == State.IDLE) bt.start(this)
+        if (bt.state == State.IDLE) HidService.start(this)
         if (bt.state == State.UNSUPPORTED) {
             Toast.makeText(this, "本机不支持蓝牙 HID，请点“检测”查看详情", Toast.LENGTH_LONG).show(); return
         }

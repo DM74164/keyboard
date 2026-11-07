@@ -38,6 +38,12 @@ object BluetoothHidTransport : HidTransport {
     private var retries = 0
     private var userDisconnect = false
     private var sendFailures = 0
+    private var registered = false
+    private var appContext: Context? = null
+    private var reRegisterCount = 0
+
+    /** 前台服务运行期间为 true：被系统注销后自动重新注册。 */
+    var keepRegistered = false
 
     private val listeners = mutableSetOf<(State) -> Unit>()
 
@@ -55,8 +61,10 @@ object BluetoothHidTransport : HidTransport {
 
     /** 获取 HID Device 代理并注册。可重复调用。 */
     fun start(context: Context) {
-        if (hid != null || state == State.REGISTERING) return
         val ctx = context.applicationContext
+        appContext = ctx
+        if (hid != null) { if (!registered) register(ctx); return }
+        if (state == State.REGISTERING) return
         val a = ctx.getSystemService(BluetoothManager::class.java)?.adapter
         if (a == null) { setState(State.UNSUPPORTED); return }
         adapter = a
@@ -95,7 +103,18 @@ object BluetoothHidTransport : HidTransport {
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             BtLog.i("appStatus registered=$registered plugged=${pluggedDevice?.address}")
-            if (!registered) { host = null; setState(State.IDLE); return }
+            this@BluetoothHidTransport.registered = registered
+            if (!registered) {
+                host = null; setState(State.IDLE)
+                // 系统会在 App 失去前台时注销 HID；前台服务运行时立即重新注册
+                if (keepRegistered && reRegisterCount < 5) {
+                    reRegisterCount++
+                    BtLog.i("被系统注销，第 $reRegisterCount 次重新注册")
+                    main.postDelayed({ appContext?.let { if (!this@BluetoothHidTransport.registered) register(it) } }, 500)
+                }
+                return
+            }
+            reRegisterCount = 0
             if (state != State.CONNECTED) setState(State.READY)
             // 之前配对过的电脑，注册后自动回连
             pluggedDevice?.let { connect(it) }
@@ -207,9 +226,10 @@ object BluetoothHidTransport : HidTransport {
 
     override fun close() {
         disconnect()
+        keepRegistered = false
         hid?.unregisterApp()
         hid?.let { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) }
-        hid = null; host = null
+        hid = null; host = null; registered = false
         setState(State.IDLE)
     }
 }
