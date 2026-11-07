@@ -1,0 +1,455 @@
+package com.bg5jum.dualkeyboard.bt
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.content.Context
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelUuid
+import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport.State
+import com.bg5jum.dualkeyboard.hid.HidDescriptor
+import com.bg5jum.dualkeyboard.hid.HidTransport
+import java.util.UUID
+
+/**
+ * 低功耗蓝牙 HID（HID over GATT，HOGP）。
+ *
+ * App 自己开一个 GATT 服务器，提供 HID 服务（0x1812）、设备信息（0x180A）和电量（0x180F），
+ * 并广播 0x1812。电脑在“添加蓝牙设备”里看到本机后配对，就会把它当成键盘鼠标。
+ * 不依赖系统的 BluetoothHidDevice，所以魅族等关掉了 HID Device 的 ROM 也能用，无需 root。
+ *
+ * 所有状态只在主线程修改；GATT 回调来自 binder 线程，统一 post 到主线程。
+ */
+@SuppressLint("MissingPermission")
+object BleHidTransport : HidTransport {
+
+    private val main = Handler(Looper.getMainLooper())
+
+    private var appContext: Context? = null
+    private var adapter: BluetoothAdapter? = null
+    private var server: BluetoothGattServer? = null
+    private var advertiser: BluetoothLeAdvertiser? = null
+    private var advertising = false
+    private var advertiseWithName = true
+
+    var host: BluetoothDevice? = null; private set
+    var state = State.IDLE; private set
+
+    private val listeners = mutableSetOf<(State) -> Unit>()
+    fun addListener(l: (State) -> Unit) { listeners += l; l(state) }
+    fun removeListener(l: (State) -> Unit) { listeners -= l }
+
+    private fun setState(s: State) {
+        state = s
+        main.post { listeners.toList().forEach { it(s) } }
+    }
+
+    override val isConnected get() = state == State.CONNECTED && host != null
+    fun hostName(): String? = host?.let { it.name ?: it.address }
+
+    // ---------- GATT 数据库 ----------
+
+    private fun uuid16(v: Int): UUID = UUID.fromString("%08x-0000-1000-8000-00805f9b34fb".format(v))
+
+    private val SVC_HID = uuid16(0x1812)
+    private val SVC_DIS = uuid16(0x180A)
+    private val SVC_BATTERY = uuid16(0x180F)
+    private val CH_HID_INFO = uuid16(0x2A4A)
+    private val CH_REPORT_MAP = uuid16(0x2A4B)
+    private val CH_HID_CONTROL = uuid16(0x2A4C)
+    private val CH_REPORT = uuid16(0x2A4D)
+    private val CH_PROTOCOL_MODE = uuid16(0x2A4E)
+    private val CH_PNP_ID = uuid16(0x2A50)
+    private val CH_MANUFACTURER = uuid16(0x2A29)
+    private val CH_BATTERY_LEVEL = uuid16(0x2A19)
+    private val DESC_CCCD = uuid16(0x2902)
+    private val DESC_REPORT_REF = uuid16(0x2908)
+
+    private const val REPORT_INPUT = 1
+    private const val REPORT_OUTPUT = 2
+
+    /** 报告 ID -> 输入报告特征。 */
+    private val inputReports = mutableMapOf<Byte, BluetoothGattCharacteristic>()
+    private var batteryChar: BluetoothGattCharacteristic? = null
+
+    /** 只读特征的值，读请求按 offset 返回（报告描述符较长，电脑会分段读）。 */
+    private val staticValues = mutableMapOf<BluetoothGattCharacteristic, ByteArray>()
+    private var protocolMode = byteArrayOf(1) // 1 = Report Protocol
+
+    private const val PERM_R = BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+    private const val PERM_RW = BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED or
+        BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+
+    private fun buildHidService(): BluetoothGattService {
+        val s = BluetoothGattService(SVC_HID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        inputReports.clear()
+
+        // HID Information：bcdHID 1.11，国家码 0，标志 0x02（可被正常连接）
+        s.addCharacteristic(readOnly(CH_HID_INFO, byteArrayOf(0x11, 0x01, 0x00, 0x02)))
+        s.addCharacteristic(readOnly(CH_REPORT_MAP, HidDescriptor.DESCRIPTOR))
+        s.addCharacteristic(BluetoothGattCharacteristic(
+            CH_HID_CONTROL, BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+        ))
+        s.addCharacteristic(BluetoothGattCharacteristic(
+            CH_PROTOCOL_MODE,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            PERM_RW,
+        ))
+
+        for ((id, len) in listOf(
+            HidDescriptor.ID_KEYBOARD to HidDescriptor.KEYBOARD_LEN,
+            HidDescriptor.ID_MOUSE to HidDescriptor.MOUSE_LEN,
+            HidDescriptor.ID_CONSUMER to HidDescriptor.CONSUMER_LEN,
+        )) {
+            val c = BluetoothGattCharacteristic(
+                CH_REPORT,
+                BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+                PERM_R,
+            )
+            c.addDescriptor(cccd())
+            c.addDescriptor(reportRef(id, REPORT_INPUT))
+            staticValues[c] = ByteArray(len)
+            inputReports[id] = c
+            s.addCharacteristic(c)
+        }
+
+        // 键盘输出报告：电脑下发大写锁定等 LED 状态
+        val led = BluetoothGattCharacteristic(
+            CH_REPORT,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE or
+                BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE,
+            PERM_RW,
+        )
+        led.addDescriptor(reportRef(HidDescriptor.ID_KEYBOARD, REPORT_OUTPUT))
+        staticValues[led] = ByteArray(1)
+        s.addCharacteristic(led)
+        return s
+    }
+
+    private fun buildDisService(): BluetoothGattService {
+        val s = BluetoothGattService(SVC_DIS, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        s.addCharacteristic(readOnly(CH_MANUFACTURER, "DualModeKeyboard".toByteArray(), encrypted = false))
+        // PnP ID：来源 USB(0x02)，VID 0x1D6B，PID 0x0104，版本 0x0100（小端）
+        s.addCharacteristic(readOnly(
+            CH_PNP_ID, byteArrayOf(0x02, 0x6B, 0x1D, 0x04, 0x01, 0x00, 0x01), encrypted = false,
+        ))
+        return s
+    }
+
+    private fun buildBatteryService(): BluetoothGattService {
+        val s = BluetoothGattService(SVC_BATTERY, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        val c = BluetoothGattCharacteristic(
+            CH_BATTERY_LEVEL,
+            BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_NOTIFY,
+            BluetoothGattCharacteristic.PERMISSION_READ,
+        )
+        c.addDescriptor(cccd())
+        batteryChar = c
+        s.addCharacteristic(c)
+        return s
+    }
+
+    private fun readOnly(uuid: UUID, value: ByteArray, encrypted: Boolean = true) =
+        BluetoothGattCharacteristic(
+            uuid, BluetoothGattCharacteristic.PROPERTY_READ,
+            if (encrypted) PERM_R else BluetoothGattCharacteristic.PERMISSION_READ,
+        ).also { staticValues[it] = value }
+
+    private fun cccd() = BluetoothGattDescriptor(
+        DESC_CCCD, BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE,
+    )
+
+    private fun reportRef(id: Byte, type: Int) =
+        BluetoothGattDescriptor(DESC_REPORT_REF, BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED)
+            .also { descriptorValues[it] = byteArrayOf(id, type.toByte()) }
+
+    private val descriptorValues = mutableMapOf<BluetoothGattDescriptor, ByteArray>()
+
+    // ---------- 启动 / 停止 ----------
+
+    /** 打开 GATT 服务器、添加服务并开始广播。可重复调用。 */
+    fun start(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (server != null) { if (host == null) startAdvertising(); return }
+        val bm = ctx.getSystemService(BluetoothManager::class.java)
+        val a = bm?.adapter
+        if (bm == null || a == null) { setState(State.UNSUPPORTED); return }
+        adapter = a
+        if (!a.isEnabled) { BtLog.i("BLE: 蓝牙未打开"); setState(State.IDLE); return }
+        val adv = a.bluetoothLeAdvertiser
+        if (adv == null || !a.isMultipleAdvertisementSupported) {
+            BtLog.i("BLE: 本机不支持 BLE 外设广播")
+            setState(State.UNSUPPORTED); return
+        }
+        advertiser = adv
+        setState(State.REGISTERING)
+        val s = bm.openGattServer(ctx, gattCallback)
+        if (s == null) { BtLog.i("BLE: openGattServer 失败"); setState(State.UNSUPPORTED); return }
+        server = s
+        pendingServices.clear()
+        pendingServices += listOf(buildHidService(), buildDisService(), buildBatteryService())
+        addNextService()
+    }
+
+    /** Android 要求一次只添加一个服务，等 onServiceAdded 后再加下一个。 */
+    private val pendingServices = ArrayDeque<BluetoothGattService>()
+
+    private fun addNextService() {
+        val svc = pendingServices.removeFirstOrNull()
+        if (svc == null) {
+            BtLog.i("BLE: GATT 服务已就绪")
+            startAdvertising()
+            return
+        }
+        val ok = server?.addService(svc) ?: false
+        if (!ok) { BtLog.i("BLE: addService ${svc.uuid} 失败"); setState(State.UNSUPPORTED) }
+    }
+
+    private fun startAdvertising() {
+        val adv = advertiser ?: return
+        if (advertising || host != null) return
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setConnectable(true)
+            .setTimeout(0)
+            .build()
+        val data = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .addServiceUuid(ParcelUuid(SVC_HID))
+            .build()
+        // 设备名放在扫描响应里；名字太长（中文名每字 3 字节）放不下时去掉名字重试
+        val scanResp = AdvertiseData.Builder().setIncludeDeviceName(advertiseWithName).build()
+        advertising = true
+        adv.startAdvertising(settings, data, scanResp, advertiseCallback)
+    }
+
+    private fun stopAdvertising() {
+        if (!advertising) return
+        advertising = false
+        try { advertiser?.stopAdvertising(advertiseCallback) } catch (e: Exception) { BtLog.i("BLE: stopAdvertising $e") }
+    }
+
+    private val advertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
+            BtLog.i("BLE: 开始广播（${if (advertiseWithName) "含设备名 ${adapter?.name}" else "不含设备名"}）")
+            main.post { if (host == null) setState(State.READY) }
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            BtLog.i("BLE: 广播失败 code=$errorCode")
+            main.post {
+                advertising = false
+                if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED) { advertising = true; setState(State.READY); return@post }
+                if (errorCode == AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE && advertiseWithName) {
+                    BtLog.i("BLE: 设备名太长，改为不含名字广播。可在系统设置里把蓝牙名称改短（英文 ≤ 26 个字符）")
+                    advertiseWithName = false
+                    startAdvertising()
+                    return@post
+                }
+                setState(State.UNSUPPORTED)
+            }
+        }
+    }
+
+    // ---------- GATT 回调 ----------
+
+    private val gattCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            BtLog.i("BLE: 服务 ${service.uuid.toString().substring(4, 8)} 添加 status=$status")
+            main.post {
+                if (status == BluetoothGatt.GATT_SUCCESS) addNextService()
+                else setState(State.UNSUPPORTED)
+            }
+        }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+            BtLog.i("BLE: ${device.address} status=$status state=$newState bond=${device.bondState}")
+            main.post {
+                when (newState) {
+                    BluetoothProfile.STATE_CONNECTED -> {
+                        if (host != null && host != device) return@post
+                        host = device
+                        resetQueue()
+                        stopAdvertising()
+                        // 让本 App 占用这条链路，否则系统可能在空闲时断开
+                        server?.connect(device, false)
+                        setState(State.CONNECTED)
+                    }
+                    BluetoothProfile.STATE_DISCONNECTED -> if (host == null || host == device) {
+                        host = null
+                        resetQueue()
+                        if (server != null) { setState(State.READY); startAdvertising() } else setState(State.IDLE)
+                    }
+                }
+            }
+        }
+
+        override fun onCharacteristicReadRequest(
+            device: BluetoothDevice, requestId: Int, offset: Int, ch: BluetoothGattCharacteristic,
+        ) {
+            val value = when {
+                ch.uuid == CH_PROTOCOL_MODE -> protocolMode
+                ch == batteryChar -> byteArrayOf(batteryLevel().toByte())
+                else -> staticValues[ch]
+            }
+            respondRead(device, requestId, offset, value, ch.uuid)
+        }
+
+        override fun onDescriptorReadRequest(
+            device: BluetoothDevice, requestId: Int, offset: Int, d: BluetoothGattDescriptor,
+        ) {
+            val value = descriptorValues[d] ?: if (d.uuid == DESC_CCCD) byteArrayOf(0, 0) else null
+            respondRead(device, requestId, offset, value, d.uuid)
+        }
+
+        override fun onCharacteristicWriteRequest(
+            device: BluetoothDevice, requestId: Int, ch: BluetoothGattCharacteristic,
+            preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
+        ) {
+            val v = value ?: ByteArray(0)
+            when (ch.uuid) {
+                CH_PROTOCOL_MODE -> { BtLog.i("BLE: protocolMode=${v.hex()}"); if (v.isNotEmpty()) protocolMode = byteArrayOf(v[0]) }
+                CH_HID_CONTROL -> BtLog.i("BLE: hidControl=${v.hex()}")
+                CH_REPORT -> BtLog.i("BLE: LED=${v.hex()}")
+            }
+            if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+
+        override fun onDescriptorWriteRequest(
+            device: BluetoothDevice, requestId: Int, d: BluetoothGattDescriptor,
+            preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
+        ) {
+            if (d.uuid == DESC_CCCD) {
+                val id = descriptorValuesFor(d.characteristic)
+                BtLog.i("BLE: 订阅 $id = ${value?.hex()}")
+            }
+            if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            main.post { notifyBusy = false; pump() }
+        }
+
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) { BtLog.i("BLE: MTU=$mtu") }
+    }
+
+    private fun descriptorValuesFor(c: BluetoothGattCharacteristic?): String = when {
+        c == null -> "?"
+        c == batteryChar -> "电量"
+        else -> inputReports.entries.firstOrNull { it.value == c }?.let { "报告${it.key}" } ?: c.uuid.toString().substring(4, 8)
+    }
+
+    private fun respondRead(device: BluetoothDevice, requestId: Int, offset: Int, value: ByteArray?, uuid: UUID) {
+        val s = server ?: return
+        when {
+            value == null -> {
+                BtLog.i("BLE: 未知读请求 $uuid")
+                s.sendResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null)
+            }
+            offset > value.size -> s.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+            else -> s.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value.copyOfRange(offset, value.size))
+        }
+    }
+
+    private fun batteryLevel(): Int =
+        appContext?.getSystemService(BatteryManager::class.java)
+            ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 } ?: 100
+
+    // ---------- 发送队列 ----------
+    // 一次只发一条通知，等 onNotificationSent 后再发下一条；连续的鼠标移动会合并，避免积压。
+
+    private class Pending(val id: Byte, val data: ByteArray)
+
+    private val queue = ArrayDeque<Pending>()
+    private var notifyBusy = false
+    private var sendFailures = 0
+    private val unstick = Runnable { if (notifyBusy) { notifyBusy = false; pump() } }
+
+    private fun resetQueue() { queue.clear(); notifyBusy = false; main.removeCallbacks(unstick) }
+
+    override fun send(reportId: Byte, payload: ByteArray): Boolean {
+        if (host == null) return false
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { send(reportId, payload) }; return true }
+        val last = queue.lastOrNull()
+        if (reportId == HidDescriptor.ID_MOUSE && last != null && last.id == HidDescriptor.ID_MOUSE &&
+            canMerge(last.data, payload)
+        ) {
+            last.data[1] = (last.data[1] + payload[1]).toByte()
+            last.data[2] = (last.data[2] + payload[2]).toByte()
+        } else {
+            if (queue.size >= 64) queue.removeFirst()
+            queue.addLast(Pending(reportId, payload.copyOf()))
+        }
+        pump()
+        return true
+    }
+
+    /** 两帧都只有位移（按键相同、无滚动）且相加不溢出时可以合并。 */
+    private fun canMerge(a: ByteArray, b: ByteArray): Boolean =
+        a[0] == b[0] && a[3].toInt() == 0 && a[4].toInt() == 0 && b[3].toInt() == 0 && b[4].toInt() == 0 &&
+            (a[1] + b[1]) in -127..127 && (a[2] + b[2]) in -127..127
+
+    @Suppress("DEPRECATION")
+    private fun pump() {
+        if (notifyBusy) return
+        val d = host ?: return
+        val s = server ?: return
+        val p = queue.removeFirstOrNull() ?: return
+        val ch = inputReports[p.id] ?: return pump()
+        staticValues[ch] = p.data
+        val ok = if (Build.VERSION.SDK_INT >= 33) {
+            s.notifyCharacteristicChanged(d, ch, false, p.data) == BluetoothStatusCodes.SUCCESS
+        } else {
+            ch.value = p.data
+            s.notifyCharacteristicChanged(d, ch, false)
+        }
+        if (ok) {
+            notifyBusy = true
+            main.removeCallbacks(unstick)
+            main.postDelayed(unstick, 150)
+        } else {
+            sendFailures++
+            if (sendFailures == 1 || sendFailures % 50 == 0) BtLog.i("BLE: 通知发送失败（累计 $sendFailures 次）id=${p.id}")
+            // 协议栈忙：放回队首，稍后重试
+            queue.addFirst(p)
+            main.removeCallbacks(unstick)
+            notifyBusy = true
+            main.postDelayed(unstick, 10)
+        }
+    }
+
+    fun disconnect() {
+        host?.let { server?.cancelConnection(it) }
+    }
+
+    override fun close() {
+        stopAdvertising()
+        disconnect()
+        resetQueue()
+        try { server?.close() } catch (e: Exception) { BtLog.i("BLE: close $e") }
+        server = null; host = null; advertiser = null
+        advertiseWithName = true
+        setState(State.IDLE)
+    }
+
+    private fun ByteArray.hex() = joinToString(" ") { "%02x".format(it) }
+}

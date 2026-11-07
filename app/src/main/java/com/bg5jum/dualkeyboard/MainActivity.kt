@@ -22,7 +22,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport
+import com.bg5jum.dualkeyboard.bt.BleHidTransport
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport.State
+import com.bg5jum.dualkeyboard.bt.HidMode
 import com.bg5jum.dualkeyboard.bt.HidService
 import com.bg5jum.dualkeyboard.diag.DiagnosticsActivity
 import com.bg5jum.dualkeyboard.hid.MouseButton
@@ -33,17 +35,26 @@ import com.bg5jum.dualkeyboard.ui.TouchpadView
 class MainActivity : AppCompatActivity() {
 
     private val bt = BluetoothHidTransport
-    private val input = InputController { bt }
+    private val ble = BleHidTransport
+    private val input = InputController { HidMode.transport }
 
     private lateinit var status: TextView
     private lateinit var pointerArea: View
     private lateinit var keyboard: View
     private var viewMode = 0 // 0 两者，1 仅键盘，2 仅触控板
 
-    private val stateListener: (State) -> Unit = { updateStatus(it) }
+    private val classicListener: (State) -> Unit = { s ->
+        if (!HidMode.ble) {
+            updateStatus(s)
+            // 系统 HID Device 不可用（如魅族 Flyme）时自动改用低功耗蓝牙
+            if (s == State.UNSUPPORTED) switchMode(true, auto = true)
+        }
+    }
+    private val bleListener: (State) -> Unit = { s -> if (HidMode.ble) updateStatus(s) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HidMode.load(this)
         setContentView(R.layout.activity_main)
         applyInsets()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -63,8 +74,8 @@ class MainActivity : AppCompatActivity() {
         ensurePermissionsThenStart()
     }
 
-    override fun onStart() { super.onStart(); bt.addListener(stateListener) }
-    override fun onStop() { bt.removeListener(stateListener); super.onStop() }
+    override fun onStart() { super.onStart(); bt.addListener(classicListener); ble.addListener(bleListener) }
+    override fun onStop() { bt.removeListener(classicListener); ble.removeListener(bleListener); super.onStop() }
     override fun onPause() { input.releaseAll(); super.onPause() }
 
     // ---------- 界面 ----------
@@ -102,14 +113,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus(s: State) {
-        status.text = when (s) {
+        val tag = if (HidMode.ble) "[BLE] " else ""
+        status.text = tag + when (s) {
             State.IDLE -> "蓝牙未就绪（请打开蓝牙）"
-            State.UNSUPPORTED -> "本机系统不支持蓝牙 HID"
+            State.UNSUPPORTED -> if (HidMode.ble) "本机不支持 BLE 外设广播" else "本机系统不支持蓝牙 HID"
             State.REGISTERING -> "正在初始化蓝牙…"
-            State.READY -> "未连接，点“连接”选择电脑"
+            State.READY -> if (HidMode.ble) "等待电脑连接（已在广播）" else "未连接，点“连接”选择电脑"
             State.CONNECTING -> "正在连接…"
-            State.CONNECTED -> "已连接：${bt.hostName()}"
+            State.CONNECTED -> "已连接：${HidMode.hostName()}"
         }
+    }
+
+    /** 切换经典蓝牙 / 低功耗蓝牙，重启前台服务使之生效。 */
+    private fun switchMode(useBle: Boolean, auto: Boolean = false) {
+        if (HidMode.ble == useBle) return
+        input.releaseAll()
+        HidMode.set(this, useBle)
+        HidService.start(this)
+        updateStatus(HidMode.state)
+        if (auto) toast("系统蓝牙 HID 不可用，已自动切换到低功耗蓝牙（BLE）模式")
     }
 
     // ---------- 蓝牙 ----------
@@ -139,27 +161,58 @@ class MainActivity : AppCompatActivity() {
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun showConnectDialog() {
+        if (HidMode.ble) { showBleDialog(); return }
         if (bt.state == State.IDLE) HidService.start(this)
-        if (bt.state == State.UNSUPPORTED) {
-            Toast.makeText(this, "本机不支持蓝牙 HID，请点“检测”查看详情", Toast.LENGTH_LONG).show(); return
-        }
-        val devices = bt.bondedDevices()
-        val items = mutableListOf("➕ 配对新电脑（让电脑搜索到本机）")
+        val devices = if (bt.state == State.UNSUPPORTED) emptyList() else bt.bondedDevices()
+        val items = mutableListOf("🔁 改用低功耗蓝牙（BLE）模式")
+        if (bt.state != State.UNSUPPORTED) items += "➕ 配对新电脑（让电脑搜索到本机）"
         if (bt.isConnected) items += "✖ 断开 ${bt.hostName()}"
         items += devices.map { "💻 ${it.name ?: it.address}" }
         val offset = items.size - devices.size
 
         AlertDialog.Builder(this)
-            .setTitle("连接电脑")
+            .setTitle("连接电脑（经典蓝牙）")
             .setItems(items.toTypedArray()) { _, i ->
                 when {
-                    i == 0 -> makeDiscoverable()
+                    i == 0 -> switchMode(true)
+                    i == 1 && bt.state != State.UNSUPPORTED -> makeDiscoverable()
                     i < offset -> bt.disconnect()
                     else -> if (!bt.connect(devices[i - offset])) toast("连接请求失败，请重试")
                 }
             }
             .show()
     }
+
+    private fun showBleDialog() {
+        if (ble.state == State.IDLE) HidService.start(this)
+        val items = mutableListOf("➕ 配对新电脑（怎么做）")
+        if (ble.isConnected) items += "✖ 断开 ${ble.hostName()}"
+        items += "🔁 改回经典蓝牙模式"
+        AlertDialog.Builder(this)
+            .setTitle("连接电脑（低功耗蓝牙）")
+            .setItems(items.toTypedArray()) { _, i ->
+                when (items[i].first()) {
+                    '➕' -> AlertDialog.Builder(this)
+                        .setTitle("配对新电脑")
+                        .setMessage(
+                            "本机正在广播，不需要在手机上操作。\n\n" +
+                                "Windows：设置 → 蓝牙和其他设备 → 添加设备 → 蓝牙，选择本机名称（${bluetoothName()}）。\n" +
+                                "macOS：系统设置 → 蓝牙。\nLinux：bluetoothctl 或系统蓝牙设置。\n\n" +
+                                "手机弹出配对请求时点“配对”。以后电脑会自动回连。\n" +
+                                "如果电脑上找不到，先在电脑上删除旧的同名设备再试；查看“检测 → 蓝牙日志”。"
+                        )
+                        .setPositiveButton("知道了", null)
+                        .show()
+                    '✖' -> ble.disconnect()
+                    else -> switchMode(false)
+                }
+            }
+            .show()
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun bluetoothName(): String =
+        try { getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.name ?: "?" } catch (e: SecurityException) { "?" }
 
     @android.annotation.SuppressLint("MissingPermission")
     private fun makeDiscoverable() {

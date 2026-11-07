@@ -5,6 +5,7 @@
 | 模式 | 原理 | 要求 |
 |---|---|---|
 | 蓝牙 | Android `BluetoothHidDevice`，设备以蓝牙 HID 外设身份配对 | Android 9+，ROM 未禁用 HID Device |
+| 低功耗蓝牙（后备） | App 自建 GATT 服务模拟 HID over GATT（HOGP，服务 0x1812） | 支持 BLE 外设广播；系统 HID 不可用时自动切换（如魅族 Flyme） |
 | 有线 | root 后通过 configfs 创建 USB HID gadget，写入 `/dev/hidg*` | root，内核支持 `CONFIG_USB_CONFIGFS_F_HID` |
 
 两种模式共用同一份复合 HID 报告描述符（`app/src/main/java/.../hid/HidDescriptor.kt`）：

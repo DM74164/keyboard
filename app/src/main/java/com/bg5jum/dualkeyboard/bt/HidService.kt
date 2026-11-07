@@ -27,6 +27,7 @@ class HidService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             BluetoothHidTransport.close()
+            BleHidTransport.close()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -34,9 +35,16 @@ class HidService : Service() {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
             ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
-        BtLog.i("前台服务已启动")
-        BluetoothHidTransport.keepRegistered = true
-        BluetoothHidTransport.start(this)
+        HidMode.load(this)
+        BtLog.i("前台服务已启动（${if (HidMode.ble) "低功耗蓝牙" else "经典蓝牙"}模式）")
+        if (HidMode.ble) {
+            BluetoothHidTransport.close()
+            BleHidTransport.start(this)
+        } else {
+            BleHidTransport.close()
+            BluetoothHidTransport.keepRegistered = true
+            BluetoothHidTransport.start(this)
+        }
         return START_STICKY
     }
 

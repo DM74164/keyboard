@@ -23,6 +23,8 @@ class DeviceCheck(private val context: Context) {
         log("")
         checkBluetooth(log)
         log("")
+        checkBle(log)
+        log("")
         checkUsbGadget(log)
         log("")
         log("检测完成。可长按上面的文字复制，发给 Claude。")
@@ -50,6 +52,21 @@ class DeviceCheck(private val context: Context) {
         if (!requested) { log("✗ 系统拒绝 HID Device 配置文件请求（ROM 不支持）"); return }
         latch.await(5, TimeUnit.SECONDS)
         log(if (ok) "✓ 支持 HID Device，蓝牙模式可用" else "✗ 5 秒内 HID Device 服务未响应，ROM 可能禁用了该功能")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun checkBle(log: (String) -> Unit) {
+        log("【低功耗蓝牙 HID（BLE 后备模式）】")
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null || !adapter.isEnabled) { log("– 蓝牙未打开，跳过"); return }
+        val adv = adapter.bluetoothLeAdvertiser != null
+        log(if (adv && adapter.isMultipleAdvertisementSupported) "✓ 支持 BLE 外设广播，BLE 模式可用"
+            else "✗ 不支持 BLE 外设广播（advertiser=$adv）")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            log("扩展广播：${adapter.isLeExtendedAdvertisingSupported}，2M PHY：${adapter.isLe2MPhySupported}")
+        }
+        val nameBytes = adapter.name?.toByteArray()?.size ?: 0
+        log("蓝牙名称占 $nameBytes 字节" + if (nameBytes > 29) "，超过广播上限 29，电脑上可能显示为无名设备，建议改短" else "")
     }
 
     private fun checkUsbGadget(log: (String) -> Unit) {
