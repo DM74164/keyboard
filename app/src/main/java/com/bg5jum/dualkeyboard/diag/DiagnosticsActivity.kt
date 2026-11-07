@@ -34,6 +34,9 @@ class DiagnosticsActivity : AppCompatActivity() {
             insets
         }
         findViewById<Button>(R.id.runCheck).setOnClickListener { startCheck() }
+        findViewById<Button>(R.id.showLog).setOnClickListener {
+            output.text = com.bg5jum.dualkeyboard.bt.BtLog.dump()
+        }
     }
 
     private fun startCheck() {

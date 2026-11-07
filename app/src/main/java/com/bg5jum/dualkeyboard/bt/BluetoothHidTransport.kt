@@ -4,13 +4,13 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
+import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import androidx.core.content.ContextCompat
 import com.bg5jum.dualkeyboard.hid.HidDescriptor
 import com.bg5jum.dualkeyboard.hid.HidTransport
@@ -26,13 +26,18 @@ object BluetoothHidTransport : HidTransport {
 
     enum class State { IDLE, UNSUPPORTED, REGISTERING, READY, CONNECTING, CONNECTED }
 
-    private const val TAG = "BtHid"
     private val main = Handler(Looper.getMainLooper())
 
     private var adapter: BluetoothAdapter? = null
     private var hid: BluetoothHidDevice? = null
     var host: BluetoothDevice? = null; private set
     var state = State.IDLE; private set
+
+    /** 用户选择的电脑；意外断开时自动重连它。 */
+    private var wanted: BluetoothDevice? = null
+    private var retries = 0
+    private var userDisconnect = false
+    private var sendFailures = 0
 
     private val listeners = mutableSetOf<(State) -> Unit>()
 
@@ -66,6 +71,7 @@ object BluetoothHidTransport : HidTransport {
                 setState(State.IDLE)
             }
         }, BluetoothProfile.HID_DEVICE)
+        BtLog.i("getProfileProxy -> $ok")
         if (!ok) { setState(State.UNSUPPORTED); return }
         // 魅族等 ROM 会不响应，超时后判定为不支持
         main.postDelayed({ if (hid == null && state == State.REGISTERING) setState(State.UNSUPPORTED) }, 6000)
@@ -76,14 +82,19 @@ object BluetoothHidTransport : HidTransport {
             "双模键盘", "Keyboard & Touchpad", "DualModeKeyboard",
             BluetoothHidDevice.SUBCLASS1_COMBO, HidDescriptor.DESCRIPTOR,
         )
-        val ok = hid?.registerApp(sdp, null, null, ContextCompat.getMainExecutor(ctx), callback) ?: false
-        Log.i(TAG, "registerApp -> $ok")
+        // 输出 QoS：部分电脑在没有 QoS 参数时连接不稳定
+        val qos = BluetoothHidDeviceAppQosSettings(
+            BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 800, 9, 0, 11250,
+            BluetoothHidDeviceAppQosSettings.MAX,
+        )
+        val ok = hid?.registerApp(sdp, null, qos, ContextCompat.getMainExecutor(ctx), callback) ?: false
+        BtLog.i("registerApp -> $ok")
         if (!ok) setState(State.UNSUPPORTED)
     }
 
     private val callback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-            Log.i(TAG, "appStatus registered=$registered plugged=$pluggedDevice")
+            BtLog.i("appStatus registered=$registered plugged=${pluggedDevice?.address}")
             if (!registered) { host = null; setState(State.IDLE); return }
             if (state != State.CONNECTED) setState(State.READY)
             // 之前配对过的电脑，注册后自动回连
@@ -91,18 +102,23 @@ object BluetoothHidTransport : HidTransport {
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, s: Int) {
-            Log.i(TAG, "connection ${device.address} state=$s")
+            BtLog.i("connection ${device.address} state=${stateName(s)}")
             when (s) {
-                BluetoothProfile.STATE_CONNECTED -> { host = device; setState(State.CONNECTED) }
+                BluetoothProfile.STATE_CONNECTED -> {
+                    host = device; wanted = device; retries = 0; sendFailures = 0
+                    setState(State.CONNECTED)
+                }
                 BluetoothProfile.STATE_CONNECTING -> setState(State.CONNECTING)
                 BluetoothProfile.STATE_DISCONNECTED -> if (host == null || host == device) {
                     host = null
                     setState(if (hid != null) State.READY else State.IDLE)
+                    maybeReconnect(device)
                 }
             }
         }
 
         override fun onGetReport(device: BluetoothDevice, type: Byte, id: Byte, bufferSize: Int) {
+            BtLog.i("getReport type=$type id=$id size=$bufferSize")
             val len = when (id) {
                 HidDescriptor.ID_KEYBOARD -> HidDescriptor.KEYBOARD_LEN
                 HidDescriptor.ID_MOUSE -> HidDescriptor.MOUSE_LEN
@@ -114,10 +130,20 @@ object BluetoothHidTransport : HidTransport {
 
         override fun onSetReport(device: BluetoothDevice, type: Byte, id: Byte, data: ByteArray) {
             // 电脑下发的 LED 状态（大写锁定等），目前只需确认
+            BtLog.i("setReport type=$type id=$id data=${data.hex()}")
             hid?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
         }
 
+        override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {
+            BtLog.i("setProtocol ${if (protocol.toInt() == 0) "BOOT" else "REPORT"}")
+        }
+
+        override fun onInterruptData(device: BluetoothDevice, reportId: Byte, data: ByteArray) {
+            BtLog.i("interruptData id=$reportId data=${data.hex()}")
+        }
+
         override fun onVirtualCableUnplug(device: BluetoothDevice) {
+            BtLog.i("virtualCableUnplug ${device.address}")
             if (host == device) { host = null; setState(State.READY) }
         }
     }
@@ -128,17 +154,55 @@ object BluetoothHidTransport : HidTransport {
     fun connect(device: BluetoothDevice): Boolean {
         val h = hid ?: return false
         host?.takeIf { it != device }?.let { h.disconnect(it) }
+        wanted = device; userDisconnect = false; retries = 0
         setState(State.CONNECTING)
-        return h.connect(device).also { if (!it) setState(State.READY) }
+        return h.connect(device).also {
+            BtLog.i("connect ${device.address} -> $it")
+            if (!it) setState(State.READY)
+        }
     }
 
     fun disconnect() {
+        userDisconnect = true; wanted = null
         host?.let { hid?.disconnect(it) }
     }
 
+    /** 非用户主动断开时，最多重连 3 次（间隔 1s、2s、4s）。 */
+    private fun maybeReconnect(device: BluetoothDevice) {
+        if (userDisconnect || wanted != device || retries >= 3) {
+            if (retries >= 3) BtLog.i("重连 3 次失败，停止")
+            return
+        }
+        val delay = 1000L shl retries
+        retries++
+        BtLog.i("意外断开，${delay}ms 后第 $retries 次重连")
+        main.postDelayed({
+            if (host == null && wanted == device) {
+                val ok = hid?.connect(device) ?: false
+                BtLog.i("reconnect -> $ok")
+                if (ok) setState(State.CONNECTING)
+            }
+        }, delay)
+    }
+
+    private fun stateName(s: Int) = when (s) {
+        BluetoothProfile.STATE_CONNECTED -> "CONNECTED"
+        BluetoothProfile.STATE_CONNECTING -> "CONNECTING"
+        BluetoothProfile.STATE_DISCONNECTING -> "DISCONNECTING"
+        BluetoothProfile.STATE_DISCONNECTED -> "DISCONNECTED"
+        else -> s.toString()
+    }
+
+    private fun ByteArray.hex() = joinToString(" ") { "%02x".format(it) }
+
     override fun send(reportId: Byte, payload: ByteArray): Boolean {
         val d = host ?: return false
-        return hid?.sendReport(d, reportId.toInt(), payload) ?: false
+        val ok = hid?.sendReport(d, reportId.toInt(), payload) ?: false
+        if (!ok) {
+            sendFailures++
+            if (sendFailures == 1 || sendFailures % 50 == 0) BtLog.i("sendReport 失败（累计 $sendFailures 次）id=$reportId")
+        }
+        return ok
     }
 
     override fun close() {
