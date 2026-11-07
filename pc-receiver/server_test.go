@@ -23,7 +23,7 @@ func startTestServer(t *testing.T) (*Server, *fakeInj, string) {
 		Store: loadPairStore(dir),
 		Code:  newPairCode(nil),
 		Inj:   inj,
-		Log:   t.Logf,
+		Log:   func(string, ...any) {}, // 连接协程可能在测试结束后才退出
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -123,7 +123,7 @@ func TestDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pc.Close()
-	go serveDiscovery(pc, discoverReply{App: "dualkeyboard", Name: "pc", Port: 39500, FP: "ab"}, t.Logf)
+	go serveDiscovery(pc, discoverReply{App: "dualkeyboard", Name: "pc", Port: 39500, FP: "ab"}, func(string, ...any) {})
 	c, _ := net.Dial("udp4", pc.LocalAddr().String())
 	defer c.Close()
 	c.Write([]byte(discoverMagic))

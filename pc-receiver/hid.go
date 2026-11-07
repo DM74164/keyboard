@@ -85,7 +85,7 @@ func (s *HidState) Handle(id byte, p []byte) bool {
 // 顺序：先松开普通键，再处理修饰键（先松后按），最后按下新键。
 // 这样 Ctrl+C 这类组合在任何平台上都是“Ctrl 下、C 下、C 上、Ctrl 上”。
 func (s *HidState) setKeyboard(mods uint8, next map[uint8]bool) {
-	for k := range s.keys {
+	for _, k := range sortedKeys(s.keys) { // 固定顺序，便于测试和复现
 		if !next[k] {
 			delete(s.keys, k)
 			s.inj.Key(k, false, s.mods)
