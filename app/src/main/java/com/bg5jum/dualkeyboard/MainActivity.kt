@@ -8,6 +8,8 @@ import android.widget.Button
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.bg5jum.dualkeyboard.diag.DeviceCheck
 
 /** 第 1 步：只有设备检测页，后续步骤会加入键盘和触控板界面。 */
@@ -19,6 +21,18 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         output = findViewById(R.id.output)
+
+        // targetSdk 35 在 Android 15+ 上强制全面屏（edge-to-edge），
+        // 内容会延伸到状态栏和刘海下面，这里按系统栏尺寸加内边距。
+        val root = findViewById<android.view.View>(R.id.root)
+        val pad = root.paddingLeft
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(pad + bars.left, pad + bars.top, pad + bars.right, pad + bars.bottom)
+            insets
+        }
         findViewById<Button>(R.id.runCheck).setOnClickListener { startCheck() }
     }
 
