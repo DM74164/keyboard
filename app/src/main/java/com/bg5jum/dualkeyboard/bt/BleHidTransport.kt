@@ -291,7 +291,7 @@ object BleHidTransport : HidTransport {
                         resetQueue()
                         stopAdvertising()
                         // 让本 App 占用这条链路，否则系统可能在空闲时断开
-                        server?.connect(device, false)
+                        BtLog.i("BLE: hold connect -> ${server?.connect(device, false)}")
                         setState(State.CONNECTED)
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> if (host == null || host == device) {
@@ -306,43 +306,43 @@ object BleHidTransport : HidTransport {
         override fun onCharacteristicReadRequest(
             device: BluetoothDevice, requestId: Int, offset: Int, ch: BluetoothGattCharacteristic,
         ) {
-            val value = when {
-                ch.uuid == CH_PROTOCOL_MODE -> protocolMode
-                ch == batteryChar -> byteArrayOf(batteryLevel().toByte())
-                else -> staticValues[ch]
+            guard(device, requestId, "读 ${name(ch)} off=$offset") {
+                val value = when {
+                    ch.uuid == CH_PROTOCOL_MODE -> protocolMode
+                    ch == batteryChar -> byteArrayOf(batteryLevel().toByte())
+                    else -> staticValues[ch]
+                }
+                respondRead(device, requestId, offset, value, ch.uuid)
             }
-            respondRead(device, requestId, offset, value, ch.uuid)
         }
 
         override fun onDescriptorReadRequest(
             device: BluetoothDevice, requestId: Int, offset: Int, d: BluetoothGattDescriptor,
         ) {
-            val value = descriptorValues[d] ?: if (d.uuid == DESC_CCCD) byteArrayOf(0, 0) else null
-            respondRead(device, requestId, offset, value, d.uuid)
+            guard(device, requestId, "读描述符 ${d.uuid.toString().substring(4, 8)}@${name(d.characteristic)} off=$offset") {
+                val value = descriptorValues[d] ?: if (d.uuid == DESC_CCCD) byteArrayOf(0, 0) else null
+                respondRead(device, requestId, offset, value, d.uuid)
+            }
         }
 
         override fun onCharacteristicWriteRequest(
             device: BluetoothDevice, requestId: Int, ch: BluetoothGattCharacteristic,
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
         ) {
-            val v = value ?: ByteArray(0)
-            when (ch.uuid) {
-                CH_PROTOCOL_MODE -> { BtLog.i("BLE: protocolMode=${v.hex()}"); if (v.isNotEmpty()) protocolMode = byteArrayOf(v[0]) }
-                CH_HID_CONTROL -> BtLog.i("BLE: hidControl=${v.hex()}")
-                CH_REPORT -> BtLog.i("BLE: LED=${v.hex()}")
+            guard(device, requestId, "写 ${name(ch)} prep=$preparedWrite resp=$responseNeeded data=${value?.hex()}") {
+                val v = value ?: ByteArray(0)
+                if (ch.uuid == CH_PROTOCOL_MODE && v.isNotEmpty()) protocolMode = byteArrayOf(v[0])
+                if (responseNeeded) ok(device, requestId, offset, v)
             }
-            if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
         }
 
         override fun onDescriptorWriteRequest(
             device: BluetoothDevice, requestId: Int, d: BluetoothGattDescriptor,
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
         ) {
-            if (d.uuid == DESC_CCCD) {
-                val id = descriptorValuesFor(d.characteristic)
-                BtLog.i("BLE: 订阅 $id = ${value?.hex()}")
+            guard(device, requestId, "写描述符 ${d.uuid.toString().substring(4, 8)}@${name(d.characteristic)} data=${value?.hex()}") {
+                if (responseNeeded) ok(device, requestId, offset, value ?: ByteArray(0))
             }
-            if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
@@ -350,6 +350,34 @@ object BleHidTransport : HidTransport {
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) { BtLog.i("BLE: MTU=$mtu") }
+
+        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            guard(device, requestId, "executeWrite $execute") { ok(device, requestId, 0, null) }
+        }
+
+        override fun onPhyUpdate(device: BluetoothDevice, txPhy: Int, rxPhy: Int, status: Int) {
+            BtLog.i("BLE: PHY tx=$txPhy rx=$rxPhy status=$status")
+        }
+    }
+
+    /** 记录每个请求；处理中出异常也一定回复，否则电脑会等 30 秒超时后断开。 */
+    private inline fun guard(device: BluetoothDevice, requestId: Int, what: String, block: () -> Unit) {
+        BtLog.i("BLE: #$requestId $what")
+        try { block() } catch (e: Throwable) {
+            BtLog.i("BLE: #$requestId 处理异常 $e")
+            server?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null)
+        }
+    }
+
+    private fun ok(device: BluetoothDevice, requestId: Int, offset: Int, value: ByteArray?) {
+        val r = server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+        if (r != true) BtLog.i("BLE: #$requestId sendResponse -> $r")
+    }
+
+    private fun name(c: BluetoothGattCharacteristic?): String = when {
+        c == null -> "?"
+        c.uuid == CH_REPORT -> descriptorValuesFor(c) + if (inputReports.containsValue(c)) "" else "(LED)"
+        else -> c.uuid.toString().substring(4, 8)
     }
 
     private fun descriptorValuesFor(c: BluetoothGattCharacteristic?): String = when {
@@ -366,7 +394,7 @@ object BleHidTransport : HidTransport {
                 s.sendResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null)
             }
             offset > value.size -> s.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
-            else -> s.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value.copyOfRange(offset, value.size))
+            else -> ok(device, requestId, offset, value.copyOfRange(offset, value.size))
         }
     }
 
