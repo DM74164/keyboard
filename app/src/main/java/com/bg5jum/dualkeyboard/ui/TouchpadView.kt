@@ -24,7 +24,9 @@ import kotlin.math.min
 class TouchpadView(context: Context, private val input: InputController) : View(context) {
 
     var sensitivity = 1.0f
+    var scrollSpeed = 1.0f
     var naturalScroll = true
+    var tapToClick = true
 
     private val density = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -88,12 +90,13 @@ class TouchpadView(context: Context, private val input: InputController) : View(
                     input.move(dpDx * accel * sensitivity * 1.4f, dpDy * accel * sensitivity * 1.4f)
                 } else if (e.pointerCount >= 2) {
                     val dir = if (naturalScroll) 1f else -1f
-                    input.scroll(dir * dy / scrollStepPx, -dir * dx / scrollStepPx)
+                    val step = (scrollStepPx / scrollSpeed.coerceIn(0.4f, 2.5f)).coerceAtLeast(1f)
+                    input.scroll(dir * dy / step, -dir * dx / step)
                 }
             }
             MotionEvent.ACTION_UP -> {
                 val quick = e.eventTime - downTime < TAP_MS
-                if (quick && travelled < slop) {
+                if (tapToClick && quick && travelled < slop) {
                     input.click(if (maxPointers >= 2) MouseButton.RIGHT else MouseButton.LEFT)
                 }
                 resetGesture()

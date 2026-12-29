@@ -38,6 +38,10 @@
             android:name=".diag.DiagnosticsActivity"
             android:exported="false"
             android:label="设备检测" />
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false"
+            android:label="设置" />
         <service
             android:name=".bt.HidService"
             android:exported="false"

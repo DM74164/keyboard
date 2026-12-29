@@ -47,6 +47,9 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
 
     private val modifierKeys = mutableListOf<Pair<Int, GradientDrawable>>()
     private val normalKeyBackgrounds = mutableListOf<GradientDrawable>()
+    private val allKeyViews = mutableListOf<TextView>()
+
+    var hapticEnabled: Boolean = true
 
     init {
         orientation = VERTICAL
@@ -73,6 +76,19 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
         normalKeyBackgrounds.forEach { it.setColor(KEY_COLOR) }
     }
 
+    /** 应用设置页的按键高度与震动反馈偏好。 */
+    fun applySettings(keyHeightDp: Int, haptic: Boolean) {
+        hapticEnabled = haptic
+        val h = dp(keyHeightDp)
+        allKeyViews.forEach { v ->
+            val lp = v.layoutParams as? LayoutParams ?: return@forEach
+            if (lp.height != h) {
+                lp.height = h
+                v.layoutParams = lp
+            }
+        }
+    }
+
     private fun makeKey(key: Key, compact: Boolean) = TextView(context).apply {
         text = key.label
         gravity = Gravity.CENTER
@@ -88,12 +104,13 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
         isAllCaps = false
         val bg = keyBackground(KEY_COLOR)
         background = bg
+        allKeyViews += this
         if (key.modifier != 0) modifierKeys += key.modifier to bg
         else normalKeyBackgrounds += bg
         setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    if (hapticEnabled) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (key.modifier != 0) input.toggleModifier(key.modifier)
                     else { bg.setColor(PRESSED_COLOR); input.keyDown(key.usage) }
                 }

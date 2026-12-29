@@ -85,6 +85,14 @@ class InputControllerTest {
         assertEquals(listOf(2, 0), t.sent.map { it.second[0].toInt() })
     }
 
+    @Test fun consumerPressesAndReleases() {
+        c.consumer(ConsumerUsage.PLAY_PAUSE)
+        val media = t.sent.filter { it.first == HidDescriptor.ID_CONSUMER }
+        assertEquals(2, media.size)
+        assertArrayEquals(byteArrayOf(0xCD.toByte(), 0), media[0].second)
+        assertArrayEquals(byteArrayOf(0, 0), media[1].second)
+    }
+
     @Test fun keyCodes() {
         assertEquals(0x04, KeyCodes.letter('A'))
         assertEquals(0x1D, KeyCodes.letter('z'))

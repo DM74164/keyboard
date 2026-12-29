@@ -37,8 +37,12 @@ import com.bg5jum.dualkeyboard.net.NetTransport
 import com.bg5jum.dualkeyboard.net.Pc
 import com.bg5jum.dualkeyboard.net.PcStore
 import com.bg5jum.dualkeyboard.net.parseHostPort
+import com.bg5jum.dualkeyboard.settings.AppSettings
+import com.bg5jum.dualkeyboard.settings.ShortcutStore
 import com.bg5jum.dualkeyboard.transport.TransportMode
 import com.bg5jum.dualkeyboard.ui.KeyboardView
+import com.bg5jum.dualkeyboard.ui.QuickToolbarView
+import com.bg5jum.dualkeyboard.ui.SettingsActivity
 import com.bg5jum.dualkeyboard.ui.TouchpadView
 import com.bg5jum.dualkeyboard.usb.UsbHidTransport
 
@@ -50,8 +54,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var status: TextView
     private lateinit var pointerArea: View
+    private lateinit var touchpadView: TouchpadView
+    private lateinit var toolbarContainer: FrameLayout
+    private lateinit var quickToolbar: QuickToolbarView
     private lateinit var keyboardContainer: FrameLayout
     private lateinit var keyboardView: KeyboardView
+    private lateinit var viewModeButton: Button
     private val mouseButtonBackgrounds = mutableListOf<GradientDrawable>()
     private var viewMode = 0 // 0 两者，1 仅键盘，2 仅触控板
 
@@ -71,8 +79,15 @@ class MainActivity : AppCompatActivity() {
 
         status = findViewById(R.id.status)
         pointerArea = findViewById(R.id.pointerArea)
+        toolbarContainer = findViewById(R.id.toolbarContainer)
         keyboardContainer = findViewById(R.id.keyboardContainer)
+        viewModeButton = findViewById(R.id.viewMode)
         buildPointerArea(findViewById(R.id.pointerArea))
+        quickToolbar = QuickToolbarView(this, input)
+        toolbarContainer.addView(
+            quickToolbar,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
+        )
         keyboardView = KeyboardView(this, input)
         keyboardContainer.addView(
             keyboardView,
@@ -84,12 +99,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.connect).setOnClickListener { showConnectDialog() }
+        findViewById<Button>(R.id.settings).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
         findViewById<Button>(R.id.diag).setOnClickListener {
             startActivity(Intent(this, DiagnosticsActivity::class.java))
         }
-        findViewById<Button>(R.id.viewMode).setOnClickListener { cycleViewMode(it as Button) }
+        viewModeButton.setOnClickListener {
+            applyViewMode((viewMode + 1) % 3, persist = true)
+        }
 
+        applyAppSettings()
         startCurrentMode()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyAppSettings()
     }
 
     override fun onStart() {
@@ -128,7 +154,8 @@ class MainActivity : AppCompatActivity() {
     // ---------- 界面 ----------
 
     private fun buildPointerArea(area: LinearLayout) {
-        area.addView(TouchpadView(this, input), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        touchpadView = TouchpadView(this, input)
+        area.addView(touchpadView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("左键" to MouseButton.LEFT, "中键" to MouseButton.MIDDLE, "右键" to MouseButton.RIGHT).forEach { (label, b) ->
             buttons.addView(
@@ -157,8 +184,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun cycleViewMode(b: Button) {
-        viewMode = (viewMode + 1) % 3
+    private fun applyAppSettings() {
+        val s = AppSettings.load(this)
+        touchpadView.sensitivity = s.touchpadSensitivity
+        touchpadView.scrollSpeed = s.scrollSpeed
+        touchpadView.naturalScroll = s.naturalScroll
+        touchpadView.tapToClick = s.tapToClick
+        keyboardView.applySettings(s.keyboardKeyHeightDp, s.hapticFeedback)
+        quickToolbar.hapticEnabled = s.hapticFeedback
+        quickToolbar.render(ShortcutStore.load(this))
+        toolbarContainer.visibility = if (s.showToolbar) View.VISIBLE else View.GONE
+        if (s.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyViewMode(s.viewMode, persist = false)
+    }
+
+    private fun applyViewMode(mode: Int, persist: Boolean) {
+        viewMode = mode.coerceIn(0, 2)
+        if (persist) AppSettings.saveViewMode(this, viewMode)
         pointerArea.visibility = if (viewMode == 1) View.GONE else View.VISIBLE
         keyboardContainer.visibility = if (viewMode == 2) View.GONE else View.VISIBLE
         val kbParams = keyboardContainer.layoutParams as LinearLayout.LayoutParams
@@ -172,7 +215,7 @@ class MainActivity : AppCompatActivity() {
             (keyboardView.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.TOP
         }
         keyboardContainer.layoutParams = kbParams
-        b.setText(arrayOf(R.string.view_both, R.string.view_keyboard, R.string.view_touchpad)[viewMode])
+        viewModeButton.setText(arrayOf(R.string.view_both, R.string.view_keyboard, R.string.view_touchpad)[viewMode])
     }
 
     // ---------- 统一模式切换 ----------
