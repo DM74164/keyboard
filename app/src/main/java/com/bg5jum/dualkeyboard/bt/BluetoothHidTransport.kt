@@ -8,7 +8,10 @@ import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
@@ -41,9 +44,14 @@ object BluetoothHidTransport : HidTransport {
     private var registered = false
     private var appContext: Context? = null
     private var reRegisterCount = 0
+    private var receiverRegistered = false
 
-    /** 前台服务运行期间为 true：被系统注销后自动重新注册。 */
+    /** 前台服务运行期间为 true：被系统注销或蓝牙重新打开后自动恢复注册。 */
     var keepRegistered = false
+
+    private var registerTimeoutTask: Runnable? = null
+    private var reRegisterTask: Runnable? = null
+    private var reconnectTask: Runnable? = null
 
     private val listeners = mutableSetOf<(State) -> Unit>()
 
@@ -63,29 +71,78 @@ object BluetoothHidTransport : HidTransport {
     fun start(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        ensureStateReceiver(ctx)
         if (hid != null) { if (!registered) register(ctx); return }
         if (state == State.REGISTERING) return
         val a = ctx.getSystemService(BluetoothManager::class.java)?.adapter
         if (a == null) { setState(State.UNSUPPORTED); return }
         adapter = a
+        if (!a.isEnabled) {
+            BtLog.i("蓝牙未打开")
+            setState(State.IDLE)
+            return
+        }
         setState(State.REGISTERING)
         val ok = a.getProfileProxy(ctx, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                cancelTask(registerTimeoutTask); registerTimeoutTask = null
                 hid = proxy as BluetoothHidDevice
+                if (!keepRegistered && state == State.IDLE) {
+                    // start 后尚未连上代理就被 close()，直接释放代理
+                    adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, proxy)
+                    hid = null
+                    return
+                }
                 register(ctx)
             }
             override fun onServiceDisconnected(profile: Int) {
-                hid = null; host = null
+                cancelPendingTasks()
+                hid = null; host = null; registered = false
                 setState(State.IDLE)
             }
         }, BluetoothProfile.HID_DEVICE)
         BtLog.i("getProfileProxy -> $ok")
         if (!ok) { setState(State.UNSUPPORTED); return }
         // 魅族等 ROM 会不响应，超时后判定为不支持
-        main.postDelayed({ if (hid == null && state == State.REGISTERING) setState(State.UNSUPPORTED) }, 6000)
+        cancelTask(registerTimeoutTask)
+        val timeout = Runnable {
+            registerTimeoutTask = null
+            if (hid == null && state == State.REGISTERING) setState(State.UNSUPPORTED)
+        }
+        registerTimeoutTask = timeout
+        main.postDelayed(timeout, 6000)
+    }
+
+    private fun ensureStateReceiver(ctx: Context) {
+        if (receiverRegistered) return
+        ContextCompat.registerReceiver(
+            ctx, btStateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        receiverRegistered = true
+    }
+
+    private val btStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    if (hid != null || state != State.IDLE) {
+                        BtLog.i("经典蓝牙：系统蓝牙已关闭")
+                        releaseProxy()
+                    }
+                }
+                BluetoothAdapter.STATE_ON -> {
+                    if (keepRegistered && hid == null) {
+                        BtLog.i("经典蓝牙：系统蓝牙已打开，重新初始化")
+                        appContext?.let { start(it) }
+                    }
+                }
+            }
+        }
     }
 
     private fun register(ctx: Context) {
+        val h = hid ?: return
         val sdp = BluetoothHidDeviceAppSdpSettings(
             "双模键盘", "Keyboard & Touchpad", "DualModeKeyboard",
             BluetoothHidDevice.SUBCLASS1_COMBO, HidDescriptor.DESCRIPTOR,
@@ -95,7 +152,12 @@ object BluetoothHidTransport : HidTransport {
             BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 800, 9, 0, 11250,
             BluetoothHidDeviceAppQosSettings.MAX,
         )
-        val ok = hid?.registerApp(sdp, null, qos, ContextCompat.getMainExecutor(ctx), callback) ?: false
+        val ok = try {
+            h.registerApp(sdp, null, qos, ContextCompat.getMainExecutor(ctx), callback)
+        } catch (e: Exception) {
+            BtLog.i("registerApp 异常：$e")
+            false
+        }
         BtLog.i("registerApp -> $ok")
         if (!ok) setState(State.UNSUPPORTED)
     }
@@ -107,10 +169,18 @@ object BluetoothHidTransport : HidTransport {
             if (!registered) {
                 host = null; setState(State.IDLE)
                 // 系统会在 App 失去前台时注销 HID；前台服务运行时立即重新注册
-                if (keepRegistered && reRegisterCount < 5) {
+                if (keepRegistered && hid != null && reRegisterCount < 5) {
                     reRegisterCount++
                     BtLog.i("被系统注销，第 $reRegisterCount 次重新注册")
-                    main.postDelayed({ appContext?.let { if (!this@BluetoothHidTransport.registered) register(it) } }, 500)
+                    cancelTask(reRegisterTask)
+                    val task = Runnable {
+                        reRegisterTask = null
+                        if (keepRegistered && hid != null && !this@BluetoothHidTransport.registered) {
+                            appContext?.let { register(it) }
+                        }
+                    }
+                    reRegisterTask = task
+                    main.postDelayed(task, 500)
                 }
                 return
             }
@@ -124,13 +194,14 @@ object BluetoothHidTransport : HidTransport {
             BtLog.i("connection ${device.address} state=${stateName(s)}")
             when (s) {
                 BluetoothProfile.STATE_CONNECTED -> {
+                    cancelTask(reconnectTask); reconnectTask = null
                     host = device; wanted = device; retries = 0; sendFailures = 0
                     setState(State.CONNECTED)
                 }
                 BluetoothProfile.STATE_CONNECTING -> setState(State.CONNECTING)
                 BluetoothProfile.STATE_DISCONNECTED -> if (host == null || host == device) {
                     host = null
-                    setState(if (hid != null) State.READY else State.IDLE)
+                    setState(if (hid != null && registered) State.READY else State.IDLE)
                     maybeReconnect(device)
                 }
             }
@@ -172,6 +243,7 @@ object BluetoothHidTransport : HidTransport {
 
     fun connect(device: BluetoothDevice): Boolean {
         val h = hid ?: return false
+        cancelTask(reconnectTask); reconnectTask = null
         host?.takeIf { it != device }?.let { h.disconnect(it) }
         wanted = device; userDisconnect = false; retries = 0
         setState(State.CONNECTING)
@@ -183,7 +255,8 @@ object BluetoothHidTransport : HidTransport {
 
     fun disconnect() {
         userDisconnect = true; wanted = null
-        host?.let { hid?.disconnect(it) }
+        cancelTask(reconnectTask); reconnectTask = null
+        host?.let { runCatching { hid?.disconnect(it) } }
     }
 
     /** 非用户主动断开时，最多重连 3 次（间隔 1s、2s、4s）。 */
@@ -195,13 +268,33 @@ object BluetoothHidTransport : HidTransport {
         val delay = 1000L shl retries
         retries++
         BtLog.i("意外断开，${delay}ms 后第 $retries 次重连")
-        main.postDelayed({
-            if (host == null && wanted == device) {
-                val ok = hid?.connect(device) ?: false
+        cancelTask(reconnectTask)
+        val task = Runnable {
+            reconnectTask = null
+            if (!userDisconnect && host == null && wanted == device && hid != null && registered) {
+                val ok = runCatching { hid?.connect(device) ?: false }.getOrDefault(false)
                 BtLog.i("reconnect -> $ok")
                 if (ok) setState(State.CONNECTING)
             }
-        }, delay)
+        }
+        reconnectTask = task
+        main.postDelayed(task, delay)
+    }
+
+    private fun cancelTask(r: Runnable?) { if (r != null) main.removeCallbacks(r) }
+
+    private fun cancelPendingTasks() {
+        cancelTask(registerTimeoutTask); registerTimeoutTask = null
+        cancelTask(reRegisterTask); reRegisterTask = null
+        cancelTask(reconnectTask); reconnectTask = null
+    }
+
+    private fun releaseProxy() {
+        cancelPendingTasks()
+        runCatching { hid?.unregisterApp() }
+        hid?.let { runCatching { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) } }
+        hid = null; host = null; registered = false
+        setState(State.IDLE)
     }
 
     private fun stateName(s: Int) = when (s) {
@@ -216,7 +309,7 @@ object BluetoothHidTransport : HidTransport {
 
     override fun send(reportId: Byte, payload: ByteArray): Boolean {
         val d = host ?: return false
-        val ok = hid?.sendReport(d, reportId.toInt(), payload) ?: false
+        val ok = runCatching { hid?.sendReport(d, reportId.toInt(), payload) ?: false }.getOrDefault(false)
         if (!ok) {
             sendFailures++
             if (sendFailures == 1 || sendFailures % 50 == 0) BtLog.i("sendReport 失败（累计 $sendFailures 次）id=$reportId")
@@ -225,11 +318,8 @@ object BluetoothHidTransport : HidTransport {
     }
 
     override fun close() {
-        disconnect()
         keepRegistered = false
-        hid?.unregisterApp()
-        hid?.let { adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, it) }
-        hid = null; host = null; registered = false
-        setState(State.IDLE)
+        disconnect()
+        releaseProxy()
     }
 }

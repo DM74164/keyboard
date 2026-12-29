@@ -30,8 +30,10 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
         listOf(Key("Caps", K.CAPS_LOCK, 1.75f)) + "asdfghjkl".map { Key("$it", K.letter(it)) } +
             listOf(Key(";", K.SEMICOLON), Key("'", K.QUOTE), Key("Enter", K.ENTER, 2f)),
         listOf(Key("Shift", weight = 2.25f, modifier = M.LEFT_SHIFT)) + "zxcvbnm".map { Key("$it", K.letter(it)) } +
-            listOf(Key(",", K.COMMA), Key(".", K.PERIOD), Key("/", K.SLASH),
-                Key("Shift", weight = 1.5f, modifier = M.RIGHT_SHIFT), Key("↑", K.UP)),
+            listOf(
+                Key(",", K.COMMA), Key(".", K.PERIOD), Key("/", K.SLASH),
+                Key("Shift", weight = 1.5f, modifier = M.RIGHT_SHIFT), Key("↑", K.UP),
+            ),
         listOf(
             Key("Ctrl", weight = 1.25f, modifier = M.LEFT_CTRL),
             Key("Win⌘", weight = 1.25f, modifier = M.LEFT_GUI),
@@ -43,38 +45,60 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
         ),
     )
 
-    private val modifierKeys = mutableListOf<Pair<Int, TextView>>()
+    private val modifierKeys = mutableListOf<Pair<Int, GradientDrawable>>()
+    private val normalKeyBackgrounds = mutableListOf<GradientDrawable>()
 
     init {
         orientation = VERTICAL
         setBackgroundColor(Color.parseColor("#1E1F22"))
-        val gap = dp(3)
+        val compact = resources.configuration.screenWidthDp < 520
+        val gap = dp(if (compact) 2 else 3)
+        val keyHeight = dp(if (compact) 42 else 46)
         setPadding(gap, gap, gap, gap)
         rows.forEach { row ->
             val line = LinearLayout(context).apply { orientation = HORIZONTAL }
-            row.forEach { key -> line.addView(makeKey(key), LayoutParams(0, dp(46), key.weight).apply { setMargins(gap, gap, gap, gap) }) }
+            row.forEach { key ->
+                line.addView(
+                    makeKey(key, compact),
+                    LayoutParams(0, keyHeight, key.weight).apply { setMargins(gap, gap, gap, gap) },
+                )
+            }
             addView(line, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         input.onModifiersChanged = { latched, locked -> refreshModifiers(latched, locked) }
     }
 
-    private fun makeKey(key: Key) = TextView(context).apply {
+    /** 复位所有普通键的按下视觉状态（如 onPause 调用 releaseAll 时）。 */
+    fun resetPressed() {
+        normalKeyBackgrounds.forEach { it.setColor(KEY_COLOR) }
+    }
+
+    private fun makeKey(key: Key, compact: Boolean) = TextView(context).apply {
         text = key.label
         gravity = Gravity.CENTER
+        maxLines = 1
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (key.label.length > 2) 12f else 16f)
+        val sp = when {
+            compact && key.label.length > 2 -> 9.5f
+            compact -> 12f
+            key.label.length > 2 -> 12f
+            else -> 16f
+        }
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         isAllCaps = false
-        background = keyBackground(KEY_COLOR)
-        if (key.modifier != 0) modifierKeys += key.modifier to this
+        val bg = keyBackground(KEY_COLOR)
+        background = bg
+        if (key.modifier != 0) modifierKeys += key.modifier to bg
+        else normalKeyBackgrounds += bg
         setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     if (key.modifier != 0) input.toggleModifier(key.modifier)
-                    else { v.background = keyBackground(PRESSED_COLOR); input.keyDown(key.usage) }
+                    else { bg.setColor(PRESSED_COLOR); input.keyDown(key.usage) }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (key.modifier == 0) {
-                    v.background = keyBackground(KEY_COLOR); input.keyUp(key.usage)
+                    bg.setColor(KEY_COLOR); input.keyUp(key.usage)
                 }
             }
             true
@@ -82,13 +106,13 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
     }
 
     private fun refreshModifiers(latched: Int, locked: Int) {
-        modifierKeys.forEach { (bit, view) ->
-            view.background = keyBackground(
+        modifierKeys.forEach { (bit, bg) ->
+            bg.setColor(
                 when {
                     locked and bit != 0 -> LOCKED_COLOR
                     latched and bit != 0 -> LATCHED_COLOR
                     else -> KEY_COLOR
-                }
+                },
             )
         }
     }

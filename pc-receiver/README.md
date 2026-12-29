@@ -43,9 +43,10 @@ adb reverse tcp:39500 tcp:39500
 ### 参数
 
 ```
--port 39500     监听端口（TCP 连接 + UDP 局域网发现）
--name 我的电脑   在手机上显示的名称（默认主机名）
--unpair-all     删除所有已配对的手机
+-port 39500          监听端口（TCP 连接 + UDP 局域网发现）
+-listen 127.0.0.1    监听网卡地址（默认全部网卡；仅用 USB 线时可限定本机）
+-name 我的电脑        在手机上显示的名称（默认主机名）
+-unpair-all          删除所有已配对的手机
 ```
 
 配置保存在用户配置目录下的 `DualKeyboard/`（Windows 为 `%AppData%\DualKeyboard`）：证书 `cert.pem`/`key.pem`、已配对手机 `paired.json`。删除证书会让所有手机需要重新配对。

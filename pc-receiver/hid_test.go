@@ -59,3 +59,22 @@ func TestBadReport(t *testing.T) {
 		t.Fatal("short/unknown report accepted")
 	}
 }
+
+func TestWinNumLockExtendedScancode(t *testing.T) {
+	// Windows SendInput + KEYEVENTF_SCANCODE 下 0xE045 为 NumLock，0x45 为 Pause
+	if got := hidToWinScan[0x53]; got != 0xE045 {
+		t.Fatalf("NumLock scancode got 0x%X want 0xE045", got)
+	}
+}
+
+func TestShortFingerprintBounds(t *testing.T) {
+	if got := shortFingerprint("3f2a9c01deadbeef"); got != "3F2A-9C01" {
+		t.Fatalf("got %q", got)
+	}
+	if got := shortFingerprint("ab"); got != "AB" {
+		t.Fatalf("short fp got %q", got)
+	}
+	if got := shortFingerprint(""); got != "" {
+		t.Fatalf("empty fp got %q", got)
+	}
+}

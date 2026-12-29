@@ -15,15 +15,27 @@ static void dk_init(void) {
 	src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
 }
 
+static void dk_close(void) {
+	if (src != NULL) {
+		CFRelease(src);
+		src = NULL;
+	}
+}
+
 // 是否已在“隐私与安全性 → 辅助功能”中授权；未授权时系统会弹出提示。
 static int dk_trusted(void) {
 	NSDictionary *opts = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
 	return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts) ? 1 : 0;
 }
 
-static void dk_key(int code, int down, unsigned long long f) {
-	flags = (CGEventFlags)f;
+static void dk_key(int code, int down, int isMod, unsigned long long f) {
+	CGEventFlags caps = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskAlphaShift;
+	flags = (CGEventFlags)f | caps;
 	CGEventRef e = CGEventCreateKeyboardEvent(src, (CGKeyCode)code, down ? true : false);
+	if (e == NULL) return;
+	if (isMod) {
+		CGEventSetType(e, kCGEventFlagsChanged);
+	}
 	CGEventSetFlags(e, flags);
 	CGEventPost(kCGHIDEventTap, e);
 	CFRelease(e);
@@ -54,17 +66,20 @@ static CGPoint dk_pos(void) {
 	return p;
 }
 
-// buttons：位 0 左 1 右 2 中
+// buttons：位 0 左 1 右 2 中 3 后退 4 前进
 static void dk_move(int dx, int dy, int buttons) {
 	CGPoint p = dk_pos();
 	p.x += dx; p.y += dy;
 	p = dk_clamp(p);
 	CGEventType t = kCGEventMouseMoved;
 	CGMouseButton b = kCGMouseButtonLeft;
-	if (buttons & 1) { t = kCGEventLeftMouseDragged; }
+	if (buttons & 1) { t = kCGEventLeftMouseDragged; b = kCGMouseButtonLeft; }
 	else if (buttons & 2) { t = kCGEventRightMouseDragged; b = kCGMouseButtonRight; }
-	else if (buttons & 0x1C) { t = kCGEventOtherMouseDragged; b = kCGMouseButtonCenter; }
+	else if (buttons & 4) { t = kCGEventOtherMouseDragged; b = kCGMouseButtonCenter; }
+	else if (buttons & 8) { t = kCGEventOtherMouseDragged; b = (CGMouseButton)3; }
+	else if (buttons & 16) { t = kCGEventOtherMouseDragged; b = (CGMouseButton)4; }
 	CGEventRef e = CGEventCreateMouseEvent(src, t, p, b);
+	if (e == NULL) return;
 	CGEventSetIntegerValueField(e, kCGMouseEventDeltaX, dx);
 	CGEventSetIntegerValueField(e, kCGMouseEventDeltaY, dy);
 	CGEventSetFlags(e, flags);
@@ -83,6 +98,7 @@ static void dk_button(int button, int down, int clicks) {
 		b = button == 2 ? kCGMouseButtonCenter : (CGMouseButton)button; break;
 	}
 	CGEventRef e = CGEventCreateMouseEvent(src, t, dk_pos(), b);
+	if (e == NULL) return;
 	CGEventSetIntegerValueField(e, kCGMouseEventClickState, clicks);
 	CGEventSetFlags(e, flags);
 	CGEventPost(kCGHIDEventTap, e);
@@ -91,6 +107,7 @@ static void dk_button(int button, int down, int clicks) {
 
 static void dk_scroll(int v, int h) {
 	CGEventRef e = CGEventCreateScrollWheelEvent(src, kCGScrollEventUnitLine, 2, v, -h);
+	if (e == NULL) return;
 	CGEventPost(kCGHIDEventTap, e);
 	CFRelease(e);
 }
@@ -107,7 +124,12 @@ static void dk_media(int key, int down) {
 			subtype:8
 			data1:((key << 16) | ((down ? 0xa : 0xb) << 8))
 			data2:-1];
-		CGEventPost(kCGHIDEventTap, [ev CGEvent]);
+		if (ev != nil) {
+			CGEventRef cg = [ev CGEvent];
+			if (cg != NULL) {
+				CGEventPost(kCGHIDEventTap, cg);
+			}
+		}
 	}
 }
 
@@ -147,11 +169,12 @@ func macFlags(mods uint8) uint64 {
 }
 
 type macInjector struct {
-	buttons   int
-	lastClick time.Time
-	lastBtn   int
-	clicks    int
-	dblClick  time.Duration
+	buttons         int
+	lastClick       time.Time
+	lastBtn         int
+	btnClicks       [5]int
+	movedSinceClick int
+	dblClick        time.Duration
 }
 
 func newInjector() (Injector, error) {
@@ -161,7 +184,10 @@ func newInjector() (Injector, error) {
 		fmt.Println("    请在 系统设置 → 隐私与安全性 → 辅助功能 中允许本程序（或运行它的“终端”），然后重新打开本程序。")
 		fmt.Println()
 	}
-	return &macInjector{dblClick: time.Duration(float64(C.dk_double_click_interval()) * float64(time.Second))}, nil
+	return &macInjector{
+		lastBtn:  -1,
+		dblClick: time.Duration(float64(C.dk_double_click_interval()) * float64(time.Second)),
+	}, nil
 }
 
 func b2c(b bool) C.int {
@@ -171,31 +197,49 @@ func b2c(b bool) C.int {
 	return 0
 }
 
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func (m *macInjector) Key(u uint8, down bool, mods uint8) {
 	if k, ok := hidToMac[u]; ok {
-		C.dk_key(C.int(k), b2c(down), C.ulonglong(macFlags(mods)))
+		isMod := u >= 0xE0 && u <= 0xE7
+		C.dk_key(C.int(k), b2c(down), b2c(isMod), C.ulonglong(macFlags(mods)))
 	}
 }
 
 func (m *macInjector) MouseMove(dx, dy int) {
+	m.movedSinceClick += absInt(dx) + absInt(dy)
+	if m.movedSinceClick > 6 {
+		m.lastBtn = -1
+	}
 	C.dk_move(C.int(dx), C.int(dy), C.int(m.buttons))
 }
 
-// macOS 的双击靠事件里的点击次数字段，需要自己计数。
+// macOS 的双击靠事件里的点击次数字段，需要按按键和位移距离计数。
 func (m *macInjector) MouseButton(b int, down bool) {
+	if b < 0 || b > 4 {
+		return
+	}
 	if down {
 		m.buttons |= 1 << b
 		now := time.Now()
-		if b == m.lastBtn && now.Sub(m.lastClick) <= m.dblClick {
-			m.clicks++
+		if b == m.lastBtn && m.movedSinceClick <= 6 && now.Sub(m.lastClick) <= m.dblClick {
+			m.btnClicks[b]++
 		} else {
-			m.clicks = 1
+			m.btnClicks[b] = 1
 		}
-		m.lastBtn, m.lastClick = b, now
+		m.lastBtn, m.lastClick, m.movedSinceClick = b, now, 0
 	} else {
 		m.buttons &^= 1 << b
+		if m.btnClicks[b] < 1 {
+			m.btnClicks[b] = 1
+		}
 	}
-	C.dk_button(C.int(b), b2c(down), C.int(m.clicks))
+	C.dk_button(C.int(b), b2c(down), C.int(m.btnClicks[b]))
 }
 
 func (m *macInjector) Scroll(v, h int) { C.dk_scroll(C.int(v), C.int(h)) }
@@ -206,7 +250,7 @@ func (m *macInjector) Media(u uint16, down bool) {
 	}
 }
 
-func (m *macInjector) Close() {}
+func (m *macInjector) Close() { C.dk_close() }
 
 func setupConsole()   {}
 func waitBeforeExit() {}

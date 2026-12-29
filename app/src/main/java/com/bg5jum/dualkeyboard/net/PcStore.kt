@@ -18,7 +18,10 @@ data class Pc(
     val shortFp: String? get() = fp?.let { shortFingerprint(it) }
 }
 
-fun shortFingerprint(fp: String): String = fp.take(8).uppercase().let { it.take(4) + "-" + it.drop(4) }
+fun shortFingerprint(fp: String): String {
+    val head = fp.take(8).uppercase()
+    return if (head.length <= 4) head else head.take(4) + "-" + head.drop(4)
+}
 
 /** 已配对电脑和本机 ID，保存在 SharedPreferences。 */
 object PcStore {
@@ -42,30 +45,52 @@ object PcStore {
     fun all(ctx: Context): List<Pc> {
         val arr = runCatching { JSONArray(prefs(ctx).getString("pcs", "[]")) }.getOrElse { JSONArray() }
         return (0 until arr.length()).map { arr.getJSONObject(it) }.map {
-            Pc(it.optString("name"), it.optString("host"), it.optInt("port", DEFAULT_PORT),
-                it.optString("fp").ifEmpty { null }, it.optString("token").ifEmpty { null })
+            Pc(
+                it.optString("name"),
+                it.optString("host"),
+                it.optInt("port", DEFAULT_PORT),
+                it.optString("fp").ifEmpty { null },
+                it.optString("token").ifEmpty { null },
+            )
         }
     }
 
     fun byFp(ctx: Context, fp: String): Pc? = all(ctx).firstOrNull { it.fp == fp }
 
-    /** 新增或更新（按指纹去重），并记为最近使用。 */
+    /** 新增或更新（按指纹去重；无指纹时按 host:port 去重），并记为最近使用。 */
     fun save(ctx: Context, pc: Pc) {
-        val list = listOf(pc) + all(ctx).filter { it.fp != pc.fp }
-        val arr = JSONArray()
-        list.forEach {
-            arr.put(JSONObject().put("name", it.name).put("host", it.host).put("port", it.port)
-                .put("fp", it.fp ?: "").put("token", it.token ?: ""))
-        }
-        prefs(ctx).edit().putString("pcs", arr.toString()).apply()
+        val list = listOf(pc) + all(ctx).filterNot { sameIdentity(it, pc) }
+        writeAll(ctx, list)
+    }
+
+    fun remove(ctx: Context, pc: Pc) {
+        writeAll(ctx, all(ctx).filterNot { sameIdentity(it, pc) })
     }
 
     fun remove(ctx: Context, fp: String?) {
-        val list = all(ctx).filter { it.fp != fp }
-        prefs(ctx).edit().remove("pcs").apply()
-        list.reversed().forEach { save(ctx, it) }
+        if (fp == null) return
+        writeAll(ctx, all(ctx).filter { it.fp != fp })
     }
 
     /** 最近一次成功连接的电脑。 */
     fun last(ctx: Context): Pc? = all(ctx).firstOrNull { it.token != null }
+
+    private fun sameIdentity(a: Pc, b: Pc): Boolean =
+        if (a.fp != null && b.fp != null) a.fp == b.fp
+        else a.fp == null && b.fp == null && a.host == b.host && a.port == b.port
+
+    private fun writeAll(ctx: Context, list: List<Pc>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("name", it.name)
+                    .put("host", it.host)
+                    .put("port", it.port)
+                    .put("fp", it.fp ?: "")
+                    .put("token", it.token ?: ""),
+            )
+        }
+        prefs(ctx).edit().putString("pcs", arr.toString()).apply()
+    }
 }

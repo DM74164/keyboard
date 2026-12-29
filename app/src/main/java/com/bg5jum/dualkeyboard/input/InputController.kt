@@ -7,7 +7,7 @@ import kotlin.math.roundToInt
 
 /**
  * 把界面操作（按键、修饰键、触控板）转换成 HID 报告。与传输方式无关：
- * 蓝牙和有线模式都通过 [transport] 发送。
+ * 经典蓝牙、BLE、电脑接收程序和有线 USB 都通过 [transport] 发送。
  *
  * 修饰键点按循环：关 → 单次（按下一个普通键后自动松开）→ 锁定 → 关。
  */
@@ -24,6 +24,9 @@ class InputController(private val transport: () -> HidTransport?) {
 
     /** 修饰键状态变化时回调 (单次, 锁定)，用于刷新按键高亮。 */
     var onModifiersChanged: ((Int, Int) -> Unit)? = null
+
+    /** releaseAll 被调用时通知界面复位普通键与鼠标键的按下视觉状态。 */
+    var onReleasedAll: (() -> Unit)? = null
 
     val modifiers get() = latched or locked
 
@@ -54,18 +57,24 @@ class InputController(private val transport: () -> HidTransport?) {
         onModifiersChanged?.invoke(latched, locked)
     }
 
-    /** 发送一次组合键（快捷键），例如 Ctrl+C。 */
+    /** 发送一次组合键（快捷键），例如 Ctrl+C。保留当前已按普通键，触发后清理单次修饰键。 */
     fun combo(mods: Int, usage: Int) {
-        send(HidDescriptor.ID_KEYBOARD, HidReports.keyboard(modifiers or mods, listOf(usage)))
+        val combinedKeys = (pressed + usage).toList()
+        send(HidDescriptor.ID_KEYBOARD, HidReports.keyboard(modifiers or mods, combinedKeys))
+        val hadLatched = latched != 0
+        if (pressed.isEmpty() && hadLatched) latched = 0
         sendKeyboard()
+        if (pressed.isEmpty() && hadLatched) onModifiersChanged?.invoke(latched, locked)
     }
 
     /** 松开所有按键，断开连接或切换界面时调用，避免电脑端卡键。 */
     fun releaseAll() {
         pressed.clear(); latched = 0; locked = 0; buttons = 0
+        remX = 0f; remY = 0f; remWheel = 0f; remPan = 0f
         sendKeyboard()
         send(HidDescriptor.ID_MOUSE, HidReports.mouse(0))
         onModifiersChanged?.invoke(latched, locked)
+        onReleasedAll?.invoke()
     }
 
     private fun sendKeyboard() =
@@ -85,14 +94,18 @@ class InputController(private val transport: () -> HidTransport?) {
         }
     }
 
-    /** 滚动，单位为“格”，可以是小数。vertical 正值向上，horizontal 正值向右。 */
+    /** 滚动，单位为“格”，可以是小数。vertical 正值向上，horizontal 正值向右。大位移按帧拆分。 */
     fun scroll(vertical: Float, horizontal: Float) {
         remWheel += vertical; remPan += horizontal
-        val w = remWheel.roundToInt().coerceIn(-127, 127)
-        val p = remPan.roundToInt().coerceIn(-127, 127)
-        if (w == 0 && p == 0) return
-        remWheel -= w; remPan -= p
-        send(HidDescriptor.ID_MOUSE, HidReports.mouse(buttons, wheel = w, pan = p))
+        var iw = remWheel.roundToInt()
+        var ip = remPan.roundToInt()
+        if (iw == 0 && ip == 0) return
+        remWheel -= iw; remPan -= ip
+        while (iw != 0 || ip != 0) {
+            val sw = iw.coerceIn(-127, 127); val sp = ip.coerceIn(-127, 127)
+            send(HidDescriptor.ID_MOUSE, HidReports.mouse(buttons, wheel = sw, pan = sp))
+            iw -= sw; ip -= sp
+        }
     }
 
     fun buttonDown(button: Int) {

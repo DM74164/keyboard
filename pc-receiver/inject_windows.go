@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -20,6 +21,7 @@ var (
 	procMapVirtualKey   = user32.NewProc("MapVirtualKeyW")
 	procSetConsoleCP    = kernel32.NewProc("SetConsoleOutputCP")
 	procSetConsoleTitle = kernel32.NewProc("SetConsoleTitleW")
+	winSendFailures     atomic.Uint64
 )
 
 const (
@@ -87,14 +89,26 @@ func newInjector() (Injector, error) {
 	return winInjector{}, nil
 }
 
+func checkSendResult(n uintptr) {
+	if n != 0 {
+		return
+	}
+	c := winSendFailures.Add(1)
+	if c == 1 || c%50 == 0 {
+		logf("提示：SendInput 被系统拦截（累计 %d 次），若当前焦点在管理员窗口，请以管理员身份运行本程序", c)
+	}
+}
+
 func sendKey(vk, scan uint16, flags uint32) {
 	in := inputK{typ: inputKeyboard, ki: keybdInput{vk: vk, scan: scan, flags: flags}}
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	n, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	checkSendResult(n)
 }
 
 func sendMouse(mi mouseInput) {
 	in := inputM{typ: inputMouse, mi: mi}
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	n, _, _ := procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+	checkSendResult(n)
 }
 
 func (winInjector) Key(u uint8, down bool, _ uint8) {

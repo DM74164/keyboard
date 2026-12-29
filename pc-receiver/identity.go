@@ -31,7 +31,10 @@ func loadOrCreateCert(dir string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
+	if err != nil {
+		return tls.Certificate{}, err
+	}
 	host, _ := os.Hostname()
 	tpl := &x509.Certificate{
 		SerialNumber: serial,
@@ -49,13 +52,25 @@ func loadOrCreateCert(dir string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+	if err := writeFileAtomic(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
 		return tls.Certificate{}, err
 	}
-	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
+	if err := writeFileAtomic(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
 		return tls.Certificate{}, err
 	}
 	return tls.LoadX509KeyPair(certPath, keyPath)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(path, data, perm)
+	}
+	return nil
 }
 
 // fingerprint 是证书 DER 的 SHA-256（小写十六进制），手机端用同样方法计算。
@@ -66,7 +81,13 @@ func fingerprint(c tls.Certificate) string {
 
 // shortFingerprint 用于让用户肉眼核对，例如 "3F2A-9C01"。
 func shortFingerprint(fp string) string {
-	s := strings.ToUpper(fp[:8])
+	s := strings.ToUpper(fp)
+	if len(s) > 8 {
+		s = s[:8]
+	}
+	if len(s) <= 4 {
+		return s
+	}
 	return s[:4] + "-" + s[4:]
 }
 
@@ -94,8 +115,11 @@ func loadPairStore(dir string) *pairStore {
 }
 
 func (s *pairStore) save() error {
-	b, _ := json.MarshalIndent(s, "", "  ")
-	return os.WriteFile(s.path, b, 0o600)
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.path, b, 0o600)
 }
 
 func hashToken(tok string) string {
@@ -168,8 +192,13 @@ func newPairCode(onChange func(string)) *pairCode {
 }
 
 func (p *pairCode) renew() {
-	n, _ := rand.Int(rand.Reader, big.NewInt(1000000))
-	p.code = fmt.Sprintf("%06d", n.Int64())
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		// 仅在系统熵源异常时回退到时间戳扰动，避免 panic
+		p.code = fmt.Sprintf("%06d", time.Now().UnixNano()%1000000)
+	} else {
+		p.code = fmt.Sprintf("%06d", n.Int64())
+	}
 	p.failures = 0
 	if p.onChange != nil {
 		p.onChange(p.code)

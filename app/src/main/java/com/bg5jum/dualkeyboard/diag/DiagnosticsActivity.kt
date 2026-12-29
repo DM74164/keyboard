@@ -12,7 +12,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.bg5jum.dualkeyboard.R
 
-/** 设备检测页：蓝牙 HID、root、USB gadget 支持情况。 */
+/** 设备检测页：经典蓝牙 HID、BLE 外设、root 与 USB gadget 支持情况及运行日志。 */
 class DiagnosticsActivity : AppCompatActivity() {
 
     private lateinit var output: TextView
@@ -28,7 +28,7 @@ class DiagnosticsActivity : AppCompatActivity() {
         val pad = root.paddingLeft
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
             )
             v.setPadding(pad + bars.left, pad + bars.top, pad + bars.right, pad + bars.bottom)
             insets
@@ -48,7 +48,11 @@ class DiagnosticsActivity : AppCompatActivity() {
             return
         }
         output.text = "检测中…\n"
-        DeviceCheck(this).run { line -> runOnUiThread { output.append(line + "\n") } }
+        DeviceCheck(this).run { line ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) output.append(line + "\n")
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {

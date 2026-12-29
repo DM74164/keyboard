@@ -81,7 +81,10 @@ func createUinput(name string, product uint16, keys, rels []uint16) (*uinputDev,
 		_ = ioctl(fd, uiSetKeyBit, uintptr(k))
 	}
 	if len(rels) > 0 {
-		_ = ioctl(fd, uiSetEvBit, evRel)
+		if err := ioctl(fd, uiSetEvBit, evRel); err != nil {
+			f.Close()
+			return nil, err
+		}
 		for _, r := range rels {
 			_ = ioctl(fd, uiSetRelBit, uintptr(r))
 		}
@@ -151,6 +154,9 @@ func (l *linuxInjector) MouseMove(dx, dy int) {
 }
 
 func (l *linuxInjector) MouseButton(b int, down bool) {
+	if b < 0 || b > 4 {
+		return
+	}
 	// 位序：左 右 中 后退 前进 → BTN_LEFT RIGHT MIDDLE SIDE EXTRA
 	l.mouse.emit([3]int32{evKey, int32(btnLeft + b), b2i(down)})
 }

@@ -6,13 +6,17 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -20,12 +24,13 @@ var version = "dev"
 
 func main() {
 	port := flag.Int("port", 39500, "监听端口（TCP 连接 + UDP 局域网发现）")
+	listen := flag.String("listen", "", "监听地址（默认全部网卡；仅用 USB 线时可设为 127.0.0.1）")
 	name := flag.String("name", "", "在手机上显示的电脑名称（默认用主机名）")
 	unpair := flag.Bool("unpair-all", false, "删除所有已配对的手机后退出")
 	flag.Parse()
 
 	setupConsole()
-	err := run(*port, *name, *unpair)
+	err := run(*listen, *port, *name, *unpair)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "错误：", err)
 		waitBeforeExit()
@@ -33,7 +38,10 @@ func main() {
 	}
 }
 
-func run(port int, name string, unpair bool) error {
+func run(listen string, port int, name string, unpair bool) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("无效端口 %d（范围 1-65535）", port)
+	}
 	dir, err := configDir()
 	if err != nil {
 		return err
@@ -60,18 +68,26 @@ func run(port int, name string, unpair bool) error {
 	}
 	defer inj.Close()
 
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	bindAddr := net.JoinHostPort(listen, strconv.Itoa(port))
+	ln, err := net.Listen("tcp", bindAddr)
 	if err != nil {
-		return fmt.Errorf("端口 %d 被占用，是否已经开着一个接收程序？（%v）", port, err)
+		return fmt.Errorf("端口 %d 被占用或监听地址无效，是否已经开着一个接收程序？（%v）", port, err)
 	}
-	udp, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", port))
-	if err != nil {
-		logf("局域网发现不可用（%v），手机上请手动输入地址", err)
+	defer ln.Close()
+
+	var udp net.PacketConn
+	if listen == "" || listen == "0.0.0.0" {
+		udp, err = net.ListenPacket("udp4", fmt.Sprintf(":%d", port))
+		if err != nil {
+			logf("局域网发现不可用（%v），手机上请手动输入地址", err)
+		} else {
+			defer udp.Close()
+		}
 	}
 
 	fp := fingerprint(cert)
 	code := newPairCode(nil)
-	printBanner(name, port, fp, code.Current(), store.count())
+	printBanner(name, listen, port, fp, code.Current(), store.count())
 	code.onChange = func(c string) { logf("新的配对码：%s", c) }
 
 	if udp != nil {
@@ -85,25 +101,53 @@ func run(port int, name string, unpair bool) error {
 		Inj:   inj,
 		Log:   logf,
 	}
-	return srv.Serve(ln)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	shuttingDown := make(chan struct{})
+	go func() {
+		select {
+		case sig := <-sigCh:
+			logf("收到退出信号（%v），正在松开所有按键并退出…", sig)
+			_ = ln.Close()
+			if udp != nil {
+				_ = udp.Close()
+			}
+			srv.Shutdown()
+		case <-shuttingDown:
+		}
+	}()
+
+	err = srv.Serve(ln)
+	close(shuttingDown)
+	srv.Shutdown()
+	if err != nil && errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
-func printBanner(name string, port int, fp, code string, paired int) {
+func printBanner(name, listen string, port int, fp, code string, paired int) {
 	fmt.Printf("==== 双模键盘 · 电脑接收程序 %s ====\n\n", version)
 	fmt.Printf("  电脑名称：%s\n", name)
-	addrs := localIPv4()
-	if len(addrs) == 0 {
-		fmt.Println("  本机地址：未找到局域网 IP，请检查网络")
-	}
-	for _, a := range addrs {
-		fmt.Printf("  本机地址：%s:%d\n", a, port)
+	if listen != "" && listen != "0.0.0.0" {
+		fmt.Printf("  监听地址：%s:%d（仅限指定网卡/本机）\n", listen, port)
+	} else {
+		addrs := localIPv4()
+		if len(addrs) == 0 {
+			fmt.Println("  本机地址：未找到局域网 IP，请检查网络")
+		}
+		for _, a := range addrs {
+			fmt.Printf("  本机地址：%s:%d\n", a, port)
+		}
 	}
 	fmt.Printf("  证书指纹：%s（手机配对时会显示，核对一致即可）\n", shortFingerprint(fp))
 	fmt.Printf("  配 对 码：%s（新手机第一次连接时输入）\n", code)
 	fmt.Printf("  已配对手机：%d 台\n\n", paired)
 	fmt.Println("  Wi-Fi：手机和电脑连同一个网络，在 App 里选“电脑接收程序”→ 搜索。")
 	fmt.Printf("  USB 线：电脑上执行 adb reverse tcp:%d tcp:%d，App 里选“USB 线连接”。\n", port, port)
-	fmt.Println("  关闭本窗口即退出。")
+	fmt.Println("  按 Ctrl+C 或关闭本窗口即退出。")
 	fmt.Println()
 	platformHints()
 }

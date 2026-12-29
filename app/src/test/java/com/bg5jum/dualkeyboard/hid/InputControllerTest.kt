@@ -3,6 +3,7 @@ package com.bg5jum.dualkeyboard.hid
 import com.bg5jum.dualkeyboard.input.InputController
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InputControllerTest {
@@ -44,6 +45,39 @@ class InputControllerTest {
         assertEquals(0, t.sent.size)
         c.move(0.4f, 0f)
         assertEquals(1, t.sent.size)
+    }
+
+    @Test fun largeScrollIsSplitAcrossFrames() {
+        c.scroll(260f, -130f)
+        val scrolls = t.sent.filter { it.first == HidDescriptor.ID_MOUSE }
+        assertEquals(listOf(127, 127, 6), scrolls.map { it.second[3].toInt() })
+        assertEquals(listOf(-127, -3, 0), scrolls.map { it.second[4].toInt() })
+    }
+
+    @Test fun releaseAllResetsRemaindersAndNotifiesUi() {
+        var notified = false
+        c.onReleasedAll = { notified = true }
+        c.move(0.8f, 0.8f)
+        c.scroll(0.4f, 0.4f)
+        c.keyDown(KeyCodes.letter('a'))
+        c.releaseAll()
+        assertTrue(notified)
+        t.sent.clear()
+        // 之前的 0.8 小数余量已被清零，再移动 0.4 不应触发发送
+        c.move(0.4f, 0.4f)
+        assertEquals(0, t.sent.size)
+    }
+
+    @Test fun comboClearsLatchedAndPreservesHeldKeys() {
+        c.toggleModifier(Modifier.LEFT_SHIFT)
+        c.combo(Modifier.LEFT_CTRL, KeyCodes.letter('c'))
+        val kbds = t.sent.filter { it.first == HidDescriptor.ID_KEYBOARD }
+        // 触发时带 Shift|Ctrl + C，随后复位为全 0 且 latched 清空
+        val press = kbds[kbds.size - 2].second
+        assertEquals((Modifier.LEFT_SHIFT or Modifier.LEFT_CTRL).toByte(), press[0])
+        assertEquals(KeyCodes.letter('c').toByte(), press[2])
+        assertArrayEquals(ByteArray(8), kbds.last().second)
+        assertEquals(0, c.modifiers)
     }
 
     @Test fun clickPressesAndReleases() {

@@ -21,8 +21,8 @@ object NetDiscovery {
         DatagramSocket().use { sock ->
             sock.broadcast = true
             sock.soTimeout = 300
-            val data = MAGIC.toByteArray()
-            val targets = broadcastAddresses() + InetAddress.getByName("255.255.255.255")
+            val data = MAGIC.toByteArray(Charsets.UTF_8)
+            val targets = (broadcastAddresses() + InetAddress.getByName("255.255.255.255")).distinct()
             val deadline = System.currentTimeMillis() + timeoutMs
             var nextSend = 0L
             val buf = ByteArray(1024)
@@ -34,10 +34,14 @@ object NetDiscovery {
                 val pkt = DatagramPacket(buf, buf.size)
                 try { sock.receive(pkt) } catch (_: SocketTimeoutException) { continue }
                 val pc = runCatching {
-                    val j = JSONObject(String(pkt.data, 0, pkt.length))
+                    val j = JSONObject(String(pkt.data, 0, pkt.length, Charsets.UTF_8))
                     if (j.optString("app") != "dualkeyboard") null
-                    else Pc(j.optString("name", pkt.address.hostAddress ?: ""), pkt.address.hostAddress ?: return@runCatching null,
-                        j.optInt("port", PcStore.DEFAULT_PORT), j.optString("fp").ifEmpty { null })
+                    else Pc(
+                        j.optString("name", pkt.address.hostAddress ?: ""),
+                        pkt.address.hostAddress ?: return@runCatching null,
+                        j.optInt("port", PcStore.DEFAULT_PORT),
+                        j.optString("fp").ifEmpty { null },
+                    )
                 }.getOrNull() ?: continue
                 found[pc.fp ?: pc.host] = pc
             }

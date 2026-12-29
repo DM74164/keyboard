@@ -2,19 +2,21 @@ package com.bg5jum.dualkeyboard
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -23,6 +25,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.bg5jum.dualkeyboard.bt.BleHidTransport
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport
 import com.bg5jum.dualkeyboard.bt.BluetoothHidTransport.State
 import com.bg5jum.dualkeyboard.bt.HidService
@@ -30,39 +33,55 @@ import com.bg5jum.dualkeyboard.diag.DiagnosticsActivity
 import com.bg5jum.dualkeyboard.hid.MouseButton
 import com.bg5jum.dualkeyboard.input.InputController
 import com.bg5jum.dualkeyboard.net.NetDiscovery
-import com.bg5jum.dualkeyboard.net.NetMode
 import com.bg5jum.dualkeyboard.net.NetTransport
 import com.bg5jum.dualkeyboard.net.Pc
 import com.bg5jum.dualkeyboard.net.PcStore
+import com.bg5jum.dualkeyboard.net.parseHostPort
+import com.bg5jum.dualkeyboard.transport.TransportMode
 import com.bg5jum.dualkeyboard.ui.KeyboardView
 import com.bg5jum.dualkeyboard.ui.TouchpadView
+import com.bg5jum.dualkeyboard.usb.UsbHidTransport
 
 class MainActivity : AppCompatActivity() {
 
     private val bt = BluetoothHidTransport
-    private val input = InputController { if (NetMode.enabled) NetTransport else bt }
+    private val ble = BleHidTransport
+    private val input = InputController { TransportMode.current.transport() }
 
     private lateinit var status: TextView
     private lateinit var pointerArea: View
-    private lateinit var keyboard: View
+    private lateinit var keyboardContainer: FrameLayout
+    private lateinit var keyboardView: KeyboardView
+    private val mouseButtonBackgrounds = mutableListOf<GradientDrawable>()
     private var viewMode = 0 // 0 两者，1 仅键盘，2 仅触控板
 
-    private val stateListener: (State) -> Unit = { updateStatus(it) }
-    private val netListener: (NetTransport.Status) -> Unit = { updateNetStatus(it) }
+    private val classicListener: (State) -> Unit = { if (TransportMode.current == TransportMode.BT_CLASSIC) updateBtStatus(it) }
+    private val bleListener: (State) -> Unit = { if (TransportMode.current == TransportMode.BT_BLE) updateBtStatus(it) }
+    private val netListener: (NetTransport.Status) -> Unit = { if (TransportMode.current == TransportMode.PC_RECEIVER) updateNetStatus(it) }
+    private val usbListener: (UsbHidTransport.Status) -> Unit = { if (TransportMode.current == TransportMode.USB_GADGET) updateUsbStatus(it) }
+
     private var codeDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        NetMode.load(this)
+        TransportMode.load(this)
         setContentView(R.layout.activity_main)
         applyInsets()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         status = findViewById(R.id.status)
         pointerArea = findViewById(R.id.pointerArea)
+        keyboardContainer = findViewById(R.id.keyboardContainer)
         buildPointerArea(findViewById(R.id.pointerArea))
-        keyboard = KeyboardView(this, input)
-        findViewById<android.widget.FrameLayout>(R.id.keyboardContainer).addView(keyboard)
+        keyboardView = KeyboardView(this, input)
+        keyboardContainer.addView(
+            keyboardView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
+        )
+        input.onReleasedAll = {
+            keyboardView.resetPressed()
+            mouseButtonBackgrounds.forEach { it.setColor(BTN) }
+        }
 
         findViewById<Button>(R.id.connect).setOnClickListener { showConnectDialog() }
         findViewById<Button>(R.id.diag).setOnClickListener {
@@ -70,12 +89,41 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.viewMode).setOnClickListener { cycleViewMode(it as Button) }
 
-        ensurePermissionsThenStart()
+        startCurrentMode()
     }
 
-    override fun onStart() { super.onStart(); bt.addListener(stateListener); NetTransport.addListener(netListener) }
-    override fun onStop() { bt.removeListener(stateListener); NetTransport.removeListener(netListener); super.onStop() }
-    override fun onPause() { input.releaseAll(); super.onPause() }
+    override fun onStart() {
+        super.onStart()
+        bt.addListener(classicListener)
+        ble.addListener(bleListener)
+        NetTransport.addListener(netListener)
+        UsbHidTransport.addListener(usbListener)
+        refreshCurrentStatus()
+    }
+
+    override fun onStop() {
+        bt.removeListener(classicListener)
+        ble.removeListener(bleListener)
+        NetTransport.removeListener(netListener)
+        UsbHidTransport.removeListener(usbListener)
+        dismissCodeDialog()
+        super.onStop()
+    }
+
+    override fun onPause() {
+        input.releaseAll()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        dismissCodeDialog()
+        super.onDestroy()
+    }
+
+    private fun dismissCodeDialog() {
+        runCatching { codeDialog?.dismiss() }
+        codeDialog = null
+    }
 
     // ---------- 界面 ----------
 
@@ -83,9 +131,12 @@ class MainActivity : AppCompatActivity() {
         area.addView(TouchpadView(this, input), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         listOf("左键" to MouseButton.LEFT, "中键" to MouseButton.MIDDLE, "右键" to MouseButton.RIGHT).forEach { (label, b) ->
-            buttons.addView(mouseButton(label, b), LinearLayout.LayoutParams(0, dp(52), if (b == MouseButton.MIDDLE) 0.6f else 1f).apply {
-                setMargins(dp(3), dp(6), dp(3), 0)
-            })
+            buttons.addView(
+                mouseButton(label, b),
+                LinearLayout.LayoutParams(0, dp(52), if (b == MouseButton.MIDDLE) 0.6f else 1f).apply {
+                    setMargins(dp(3), dp(6), dp(3), 0)
+                },
+            )
         }
         area.addView(buttons, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
@@ -94,11 +145,13 @@ class MainActivity : AppCompatActivity() {
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun mouseButton(label: String, button: Int) = TextView(this).apply {
         text = label; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-        background = rounded(BTN)
-        setOnTouchListener { v, e ->
+        val bg = rounded(BTN)
+        background = bg
+        mouseButtonBackgrounds += bg
+        setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { v.background = rounded(BTN_DOWN); input.buttonDown(button) }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.background = rounded(BTN); input.buttonUp(button) }
+                MotionEvent.ACTION_DOWN -> { bg.setColor(BTN_DOWN); input.buttonDown(button) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { bg.setColor(BTN); input.buttonUp(button) }
             }
             true
         }
@@ -107,26 +160,92 @@ class MainActivity : AppCompatActivity() {
     private fun cycleViewMode(b: Button) {
         viewMode = (viewMode + 1) % 3
         pointerArea.visibility = if (viewMode == 1) View.GONE else View.VISIBLE
-        keyboard.visibility = if (viewMode == 2) View.GONE else View.VISIBLE
+        keyboardContainer.visibility = if (viewMode == 2) View.GONE else View.VISIBLE
+        val kbParams = keyboardContainer.layoutParams as LinearLayout.LayoutParams
+        if (viewMode == 1) {
+            kbParams.height = 0
+            kbParams.weight = 1f
+            (keyboardView.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.BOTTOM
+        } else {
+            kbParams.height = LinearLayout.LayoutParams.WRAP_CONTENT
+            kbParams.weight = 0f
+            (keyboardView.layoutParams as FrameLayout.LayoutParams).gravity = Gravity.TOP
+        }
+        keyboardContainer.layoutParams = kbParams
         b.setText(arrayOf(R.string.view_both, R.string.view_keyboard, R.string.view_touchpad)[viewMode])
     }
 
-    private fun updateStatus(s: State) {
-        if (NetMode.enabled) return
-        status.text = when (s) {
-            State.IDLE -> "蓝牙未就绪（请打开蓝牙）"
-            State.UNSUPPORTED -> "本机系统不支持蓝牙 HID，点“连接”改用电脑接收程序"
-            State.REGISTERING -> "正在初始化蓝牙…"
-            State.READY -> "未连接，点“连接”选择电脑"
-            State.CONNECTING -> "正在连接…"
-            State.CONNECTED -> "已连接：${bt.hostName()}"
+    // ---------- 统一模式切换 ----------
+
+    private fun startCurrentMode() {
+        when (TransportMode.current) {
+            TransportMode.BT_CLASSIC, TransportMode.BT_BLE -> ensureBtPermissionsThenStart()
+            TransportMode.PC_RECEIVER -> autoConnectNet()
+            TransportMode.USB_GADGET -> UsbHidTransport.start(this)
         }
     }
 
-    // ---------- 蓝牙 ----------
+    private fun switchMode(target: TransportMode) {
+        if (TransportMode.current == target) return
+        val prev = TransportMode.current
+        input.releaseAll()
+        dismissCodeDialog()
+        TransportMode.set(this, target)
 
-    private fun ensurePermissionsThenStart() {
-        if (NetMode.enabled) { autoConnectNet(); return }
+        // 停止不再使用的传输通道
+        if (prev.isBluetooth && !target.isBluetooth) HidService.stop(this)
+        if (prev == TransportMode.PC_RECEIVER) NetTransport.disconnect()
+        if (prev == TransportMode.USB_GADGET) UsbHidTransport.stop(restoreUsb = true)
+
+        when (target) {
+            TransportMode.BT_CLASSIC, TransportMode.BT_BLE -> {
+                ensureBtPermissionsThenStart()
+                refreshCurrentStatus()
+            }
+            TransportMode.PC_RECEIVER -> {
+                refreshCurrentStatus()
+                if (!autoConnectNet()) showNetDialog()
+            }
+            TransportMode.USB_GADGET -> {
+                UsbHidTransport.start(this)
+                refreshCurrentStatus()
+            }
+        }
+    }
+
+    private fun refreshCurrentStatus() {
+        when (TransportMode.current) {
+            TransportMode.BT_CLASSIC -> updateBtStatus(bt.state)
+            TransportMode.BT_BLE -> updateBtStatus(ble.state)
+            TransportMode.PC_RECEIVER -> updateNetStatus(NetTransport.status)
+            TransportMode.USB_GADGET -> updateUsbStatus(UsbHidTransport.status)
+        }
+    }
+
+    private fun showModePickerDialog() {
+        val modes = TransportMode.entries
+        val labels = modes.map { m ->
+            val mark = if (m == TransportMode.current) "✓ " else "   "
+            "$mark${m.label}（${m.desc}）"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择连接方式")
+            .setItems(labels) { _, i -> switchMode(modes[i]) }
+            .show()
+    }
+
+    private fun showConnectDialog() {
+        when (TransportMode.current) {
+            TransportMode.BT_CLASSIC -> showClassicBtDialog()
+            TransportMode.BT_BLE -> showBleDialog()
+            TransportMode.PC_RECEIVER -> showNetDialog()
+            TransportMode.USB_GADGET -> showUsbDialog()
+        }
+    }
+
+    // ---------- 蓝牙（经典 HID & BLE HOGP） ----------
+
+    private fun ensureBtPermissionsThenStart(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val perms = mutableListOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
@@ -135,9 +254,13 @@ class MainActivity : AppCompatActivity() {
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) perms += Manifest.permission.POST_NOTIFICATIONS
             val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-            if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), REQ_BT); return }
+            if (missing.isNotEmpty()) {
+                requestPermissions(missing.toTypedArray(), REQ_BT)
+                return false
+            }
         }
         HidService.start(this)
+        return true
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -146,64 +269,119 @@ class MainActivity : AppCompatActivity() {
         // 通知权限可以拒绝，只要求蓝牙权限
         val btOk = perms.indices.filter { perms[it] != Manifest.permission.POST_NOTIFICATIONS }
             .all { results.getOrNull(it) == PackageManager.PERMISSION_GRANTED }
-        if (btOk) HidService.start(this) else status.text = "需要“附近设备”权限才能使用蓝牙"
+        if (btOk && TransportMode.current.isBluetooth) {
+            HidService.start(this)
+        } else if (!btOk && TransportMode.current.isBluetooth) {
+            status.text = "需要“附近设备”权限才能使用蓝牙（可点“连接”授权或切换其他模式）"
+        }
+    }
+
+    private fun updateBtStatus(s: State) {
+        val isBle = TransportMode.current == TransportMode.BT_BLE
+        val tag = if (isBle) "[BLE] " else ""
+        val host = if (isBle) ble.hostName() else bt.hostName()
+        status.text = tag + when (s) {
+            State.IDLE -> "蓝牙未就绪（请打开蓝牙）"
+            State.UNSUPPORTED -> if (isBle) "本机不支持 BLE 外设广播，点“连接”切换模式" else "本机系统不支持蓝牙 HID，点“连接”改用电脑接收程序或 BLE"
+            State.REGISTERING -> "正在初始化蓝牙…"
+            State.READY -> if (isBle) "等待电脑连接（已在广播）" else "未连接，点“连接”选择电脑"
+            State.CONNECTING -> "正在连接…"
+            State.CONNECTED -> "已连接：$host"
+        }
     }
 
     @android.annotation.SuppressLint("MissingPermission")
-    private fun showConnectDialog() {
-        if (NetMode.enabled) { showNetDialog(); return }
+    private fun showClassicBtDialog() {
+        if (!HidService.hasRequiredBluetoothPermissions(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("需要蓝牙权限")
+                .setMessage("使用经典蓝牙模式需要授予“附近设备”权限，或切换至无需蓝牙权限的电脑接收程序模式。")
+                .setPositiveButton("授权蓝牙") { _, _ -> ensureBtPermissionsThenStart() }
+                .setNeutralButton("切换连接方式") { _, _ -> showModePickerDialog() }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
         if (bt.state == State.IDLE) HidService.start(this)
         if (bt.state == State.UNSUPPORTED) {
             AlertDialog.Builder(this)
-                .setTitle("本机不支持蓝牙 HID")
-                .setMessage("可以改用“电脑接收程序”：在电脑上运行接收程序，手机通过 Wi-Fi 或 USB 线连接。")
-                .setPositiveButton("改用电脑接收程序") { _, _ -> setNetMode(true) }
+                .setTitle("本机不支持经典蓝牙 HID")
+                .setMessage("部分厂商 ROM 禁用了系统 HID Device，建议改用“电脑接收程序”（Wi-Fi / USB 线，稳定免 root），或尝试“低功耗蓝牙（BLE）”后备模式。")
+                .setPositiveButton("改用电脑接收程序") { _, _ -> switchMode(TransportMode.PC_RECEIVER) }
+                .setNeutralButton("尝试低功耗蓝牙") { _, _ -> switchMode(TransportMode.BT_BLE) }
                 .setNegativeButton("取消", null)
                 .show()
             return
         }
         val devices = bt.bondedDevices()
-        val items = mutableListOf("➕ 配对新电脑（让电脑搜索到本机）")
-        if (bt.isConnected) items += "✖ 断开 ${bt.hostName()}"
-        items += "🖥 改用电脑接收程序（Wi-Fi / USB 线）"
-        items += devices.map { "💻 ${it.name ?: it.address}" }
-        val offset = items.size - devices.size
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "➕ 配对新电脑（让电脑搜索到本机）" to { makeDiscoverable() },
+        )
+        if (bt.isConnected) actions += "✖ 断开 ${bt.hostName()}" to { bt.disconnect() }
+        actions += "🔀 切换连接方式（当前：经典蓝牙）" to { showModePickerDialog() }
+        devices.forEach { d ->
+            actions += "💻 ${d.name ?: d.address}" to {
+                if (!bt.connect(d)) toast("连接请求失败，请重试")
+            }
+        }
 
         AlertDialog.Builder(this)
-            .setTitle("连接电脑")
-            .setItems(items.toTypedArray()) { _, i ->
-                when {
-                    i == 0 -> makeDiscoverable()
-                    i == offset - 1 -> setNetMode(true)
-                    i < offset -> bt.disconnect()
-                    else -> if (!bt.connect(devices[i - offset])) toast("连接请求失败，请重试")
-                }
-            }
+            .setTitle("连接电脑（经典蓝牙）")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
             .show()
     }
 
     @android.annotation.SuppressLint("MissingPermission")
+    private fun showBleDialog() {
+        if (!HidService.hasRequiredBluetoothPermissions(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("需要蓝牙权限")
+                .setMessage("使用低功耗蓝牙模式需要授予“附近设备”权限。")
+                .setPositiveButton("授权蓝牙") { _, _ -> ensureBtPermissionsThenStart() }
+                .setNeutralButton("切换连接方式") { _, _ -> showModePickerDialog() }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        if (ble.state == State.IDLE) HidService.start(this)
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "ℹ 如何配对新电脑（BLE）" to {
+                AlertDialog.Builder(this)
+                    .setTitle("BLE 配对说明")
+                    .setMessage(
+                        "本机正在广播低功耗蓝牙 HID，无需在手机上发起搜索。\n\n" +
+                            "Windows：设置 → 蓝牙和其他设备 → 添加设备 → 蓝牙，选择本机名称（${bluetoothName()}）。\n" +
+                            "macOS：系统设置 → 蓝牙。\nLinux：bluetoothctl 或系统蓝牙设置。\n\n" +
+                            "若连接不稳定或 30 秒断开，建议切换至“电脑接收程序”模式。",
+                    )
+                    .setPositiveButton("知道了", null)
+                    .show()
+            },
+        )
+        if (ble.isConnected) actions += "✖ 断开 ${ble.hostName()}" to { ble.disconnect() }
+        actions += "🔀 切换连接方式（当前：低功耗蓝牙）" to { showModePickerDialog() }
+
+        AlertDialog.Builder(this)
+            .setTitle("连接电脑（低功耗蓝牙）")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
+            .show()
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun bluetoothName(): String =
+        try { getSystemService(BluetoothManager::class.java)?.adapter?.name ?: "?" } catch (_: SecurityException) { "?" }
+
+    @android.annotation.SuppressLint("MissingPermission")
     private fun makeDiscoverable() {
-        startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-            .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120))
+        if (!HidService.hasRequiredBluetoothPermissions(this)) { ensureBtPermissionsThenStart(); return }
+        startActivity(
+            Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120),
+        )
         toast("现在在电脑的蓝牙设置里添加设备，选择本机名称。配对后会自动连接")
     }
 
     // ---------- 电脑接收程序（Wi-Fi / USB adb） ----------
-
-    private fun setNetMode(on: Boolean) {
-        input.releaseAll()
-        NetMode.set(this, on)
-        if (on) {
-            startService(Intent(this, HidService::class.java).setAction(HidService.ACTION_STOP))
-            updateNetStatus(NetTransport.status)
-            if (!autoConnectNet()) showNetDialog()
-        } else {
-            NetTransport.disconnect()
-            ensurePermissionsThenStart()
-            updateStatus(bt.state)
-        }
-    }
 
     /** 自动连接上次用过的电脑，没有则返回 false。 */
     private fun autoConnectNet(): Boolean {
@@ -214,7 +392,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateNetStatus(s: NetTransport.Status) {
-        if (!NetMode.enabled) return
         status.text = when (s) {
             NetTransport.Status.Idle -> "电脑接收程序：未连接，点“连接”"
             is NetTransport.Status.Connecting -> "正在连接 ${s.pc.name}（${s.pc.host}）…"
@@ -222,8 +399,8 @@ class MainActivity : AppCompatActivity() {
             is NetTransport.Status.NeedCode -> "等待输入配对码"
             is NetTransport.Status.Failed -> "连接失败：${s.reason}"
         }
-        codeDialog?.dismiss(); codeDialog = null
-        if (s is NetTransport.Status.NeedCode) askPairCode(s.pc, s.error)
+        dismissCodeDialog()
+        if (s is NetTransport.Status.NeedCode && !isFinishing && !isDestroyed) askPairCode(s.pc, s.error)
     }
 
     private fun showNetDialog() {
@@ -238,7 +415,7 @@ class MainActivity : AppCompatActivity() {
         if (NetTransport.status !is NetTransport.Status.Idle) actions += "✖ 断开" to { NetTransport.disconnect() }
         saved.forEach { pc -> actions += "💻 ${pc.name}（${pc.host}）" to { NetTransport.connect(this, pc) } }
         if (saved.isNotEmpty()) actions += "🗑 忘记已配对的电脑…" to { forgetPc(saved) }
-        actions += "📶 改回蓝牙模式" to { setNetMode(false) }
+        actions += "🔀 切换连接方式（当前：电脑接收程序）" to { showModePickerDialog() }
 
         AlertDialog.Builder(this)
             .setTitle("电脑接收程序")
@@ -251,13 +428,15 @@ class MainActivity : AppCompatActivity() {
         Thread {
             val found = runCatching { NetDiscovery.search() }.getOrDefault(emptyList())
             runOnUiThread {
-                dlg.dismiss()
-                if (isFinishing) return@runOnUiThread
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                runCatching { dlg.dismiss() }
                 if (found.isEmpty()) {
                     AlertDialog.Builder(this)
                         .setTitle("没有找到电脑")
-                        .setMessage("请确认：\n1. 电脑上已打开接收程序\n2. 手机和电脑在同一个 Wi-Fi / 局域网\n" +
-                            "3. Windows 防火墙已允许接收程序（专用网络）\n\n部分路由器会拦截广播，可以手动输入电脑窗口里显示的 IP。")
+                        .setMessage(
+                            "请确认：\n1. 电脑上已打开接收程序\n2. 手机和电脑在同一个 Wi-Fi / 局域网\n" +
+                                "3. Windows 防火墙已允许接收程序（专用网络）\n\n部分路由器会拦截广播，可以手动输入电脑窗口里显示的 IP。",
+                        )
                         .setPositiveButton("手动输入") { _, _ -> askAddress() }
                         .setNegativeButton("取消", null)
                         .show()
@@ -286,10 +465,13 @@ class MainActivity : AppCompatActivity() {
             .setMessage("在电脑接收程序的窗口里可以看到“本机地址”")
             .setView(edit)
             .setPositiveButton("连接") { _, _ ->
-                val text = edit.text.toString().trim()
-                val host = text.substringBeforeLast(':', text)
-                val port = text.substringAfterLast(':', "").toIntOrNull() ?: PcStore.DEFAULT_PORT
-                if (host.isEmpty()) toast("请输入地址") else NetTransport.connect(this, Pc(host, host, port))
+                val parsed = parseHostPort(edit.text.toString())
+                if (parsed == null) {
+                    toast("地址或端口格式无效（端口范围 1–65535）")
+                } else {
+                    val (host, port) = parsed
+                    NetTransport.connect(this, Pc(host, host, port))
+                }
             }
             .setNegativeButton("取消", null)
             .show()
@@ -322,9 +504,32 @@ class MainActivity : AppCompatActivity() {
                 val pc = saved[i]
                 val cur = NetTransport.status
                 if (cur is NetTransport.Status.Connected && cur.pc.fp == pc.fp) NetTransport.disconnect()
-                PcStore.remove(this, pc.fp)
+                PcStore.remove(this, pc)
                 toast("已忘记 ${pc.name}。电脑端如需删除配对，运行接收程序时加参数 -unpair-all")
             }
+            .show()
+    }
+
+    // ---------- 有线 USB HID（root） ----------
+
+    private fun updateUsbStatus(s: UsbHidTransport.Status) {
+        status.text = when (s) {
+            UsbHidTransport.Status.Off -> "有线 USB：未启动，点“连接”"
+            UsbHidTransport.Status.Starting -> "正在创建 USB HID（请允许 root）…"
+            is UsbHidTransport.Status.Ready -> if (s.hostConfigured) "已连接（有线 USB HID）" else "有线 USB 就绪，请用数据线连接电脑"
+            is UsbHidTransport.Status.Failed -> "有线 USB 失败：${s.reason}"
+        }
+    }
+
+    private fun showUsbDialog() {
+        val actions = listOf<Pair<String, () -> Unit>>(
+            "🔄 重新创建 USB HID" to { UsbHidTransport.stop(restoreUsb = false); UsbHidTransport.start(this) },
+            "↩ 恢复系统 USB 设置（移除 HID）" to { UsbHidTransport.stop(restoreUsb = true) },
+            "🔀 切换连接方式（当前：有线 USB）" to { showModePickerDialog() },
+        )
+        AlertDialog.Builder(this)
+            .setTitle("有线连接（USB HID）")
+            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
             .show()
     }
 

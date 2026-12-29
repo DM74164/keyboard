@@ -2,6 +2,7 @@ package com.bg5jum.dualkeyboard.hid
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class HidReportsTest {
@@ -36,5 +37,24 @@ class HidReportsTest {
         }
         assertEquals(d.size, i)
         assertEquals(0, depth)
+    }
+
+    @Test fun usbDescriptorsHaveNoReportId() {
+        listOf(HidDescriptor.USB_KEYBOARD, HidDescriptor.USB_MOUSE, HidDescriptor.USB_CONSUMER).forEach { d ->
+            var i = 0; var depth = 0
+            while (i < d.size) {
+                val p = d[i].toInt() and 0xFF
+                assertNotEquals(0x84, p and 0xFC) // Report ID item tag = 0x84 (with size 1 -> 0x85)
+                when (p and 0xFC) { 0xA0 -> depth++; 0xC0 -> depth-- }
+                i += 1 + (if (p and 3 == 3) 4 else p and 3)
+            }
+            assertEquals(d.size, i)
+            assertEquals(0, depth)
+        }
+        // 蓝牙描述符 = 三个 USB 描述符 + 每个 2 字节 Report ID
+        assertEquals(
+            HidDescriptor.USB_KEYBOARD.size + HidDescriptor.USB_MOUSE.size + HidDescriptor.USB_CONSUMER.size + 6,
+            HidDescriptor.DESCRIPTOR.size,
+        )
     }
 }

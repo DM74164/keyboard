@@ -26,6 +26,7 @@ import (
 const (
 	protocolVersion = 1
 	readTimeout     = 8 * time.Second
+	maxConnections  = 32
 )
 
 type hello struct {
@@ -44,6 +45,11 @@ type helloReply struct {
 	NeedCode bool   `json:"need_code,omitempty"`
 }
 
+type activeSession struct {
+	conn net.Conn
+	done chan struct{}
+}
+
 type Server struct {
 	Name  string
 	TLS   *tls.Config
@@ -53,16 +59,106 @@ type Server struct {
 	Log   func(format string, a ...any)
 
 	injMu sync.Mutex // 多台手机同时连接时串行注入
+
+	mu      sync.Mutex
+	closed  bool
+	conns   map[net.Conn]struct{}
+	byPhone map[string]*activeSession
+	sem     chan struct{}
+	wg      sync.WaitGroup
+}
+
+func (s *Server) initState() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conns == nil {
+		s.conns = map[net.Conn]struct{}{}
+	}
+	if s.byPhone == nil {
+		s.byPhone = map[string]*activeSession{}
+	}
+	if s.sem == nil {
+		s.sem = make(chan struct{}, maxConnections)
+	}
 }
 
 func (s *Server) Serve(ln net.Listener) error {
+	s.initState()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go s.handle(c)
+		select {
+		case s.sem <- struct{}{}:
+		default:
+			s.Log("连接数达到上限（%d），拒绝来自 %s 的连接", maxConnections, c.RemoteAddr())
+			_ = c.Close()
+			continue
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			<-s.sem
+			_ = c.Close()
+			return nil
+		}
+		s.conns[c] = struct{}{}
+		s.wg.Add(1)
+		s.mu.Unlock()
+		go func(conn net.Conn) {
+			defer func() {
+				s.mu.Lock()
+				delete(s.conns, conn)
+				s.mu.Unlock()
+				<-s.sem
+				s.wg.Done()
+			}()
+			s.handle(conn)
+		}(c)
 	}
+}
+
+// Shutdown 主动断开全部活跃连接并等待所有会话松开按键。
+func (s *Server) Shutdown() {
+	s.mu.Lock()
+	s.closed = true
+	list := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		list = append(list, c)
+	}
+	s.mu.Unlock()
+	for _, c := range list {
+		_ = c.Close()
+	}
+	s.wg.Wait()
+}
+
+// claimPhone 登记同一部手机的当前会话；若已有旧会话（如半开 TCP），先关闭并等待其 ReleaseAll 完成，
+// 防止旧连接 8 秒超时退出时误松新连接正在按住的键。
+func (s *Server) claimPhone(id string, conn net.Conn) *activeSession {
+	cur := &activeSession{conn: conn, done: make(chan struct{})}
+	for {
+		s.mu.Lock()
+		prev := s.byPhone[id]
+		if prev == nil {
+			s.byPhone[id] = cur
+			s.mu.Unlock()
+			return cur
+		}
+		s.mu.Unlock()
+		_ = prev.conn.Close()
+		<-prev.done
+	}
+}
+
+func (s *Server) releasePhone(id string, cur *activeSession) {
+	s.mu.Lock()
+	if s.byPhone[id] == cur {
+		delete(s.byPhone, id)
+	}
+	s.mu.Unlock()
+	close(cur.done)
 }
 
 func (s *Server) handle(raw net.Conn) {
@@ -87,13 +183,18 @@ func (s *Server) handle(raw net.Conn) {
 		writeJSON(conn, helloReply{Error: "协议版本不匹配，请把手机 App 和电脑接收程序都更新到最新版"})
 		return
 	}
+	phoneID := strings.TrimSpace(h.ID)
+	if phoneID == "" {
+		writeJSON(conn, helloReply{Error: "缺少设备标识（id）"})
+		return
+	}
 	device := strings.TrimSpace(h.Device)
 	if device == "" {
 		device = "手机"
 	}
 	reply := helloReply{OK: true, Name: s.Name}
 	switch {
-	case s.Store.check(h.ID, h.Token):
+	case s.Store.check(phoneID, h.Token):
 	case h.Code != "":
 		if !s.Code.Try(h.Code) {
 			time.Sleep(time.Second) // 减缓暴力尝试
@@ -101,7 +202,7 @@ func (s *Server) handle(raw net.Conn) {
 			writeJSON(conn, helloReply{Error: "配对码错误", NeedCode: true})
 			return
 		}
-		tok, err := s.Store.add(h.ID, device)
+		tok, err := s.Store.add(phoneID, device)
 		if err != nil {
 			writeJSON(conn, helloReply{Error: "保存配对信息失败：" + err.Error()})
 			return
@@ -112,18 +213,21 @@ func (s *Server) handle(raw net.Conn) {
 		writeJSON(conn, helloReply{Error: "需要配对码", NeedCode: true})
 		return
 	}
-	if err := writeJSON(conn, reply); err != nil {
-		return
-	}
 
-	s.Log("%s 已连接（%s）", device, addr)
+	sess := s.claimPhone(phoneID, raw)
 	state := NewHidState(lockedInjector{s})
 	defer func() {
 		s.injMu.Lock()
 		state.ReleaseAll()
 		s.injMu.Unlock()
+		s.releasePhone(phoneID, sess)
 		s.Log("%s 已断开", device)
 	}()
+
+	if err := writeJSON(conn, reply); err != nil {
+		return
+	}
+	s.Log("%s 已连接（%s）", device, addr)
 
 	buf := make([]byte, 257)
 	for {
@@ -185,7 +289,7 @@ func writeJSON(w io.Writer, v any) error {
 
 // ---------- 局域网发现 ----------
 
-// 手机向 UDP 39500 广播 "DMKB?1"，电脑回复 JSON：{"name","port","fp"}。
+// 手机向 UDP 39500 广播 "DMKB?1"，电脑回复 JSON：{"app","name","port","fp"}。
 const discoverMagic = "DMKB?1"
 
 type discoverReply struct {
@@ -201,7 +305,9 @@ func serveDiscovery(pc net.PacketConn, reply discoverReply, logf func(string, ..
 	for {
 		n, from, err := pc.ReadFrom(buf)
 		if err != nil {
-			logf("局域网发现已停止：%v", err)
+			if !errors.Is(err, net.ErrClosed) {
+				logf("局域网发现已停止：%v", err)
+			}
 			return
 		}
 		if strings.TrimSpace(string(buf[:n])) == discoverMagic {
