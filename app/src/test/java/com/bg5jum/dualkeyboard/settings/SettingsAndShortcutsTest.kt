@@ -54,5 +54,6 @@ class SettingsAndShortcutsTest {
         assertEquals("Shift+Win⌘+S", ShortcutStore.formatCombo(M.RIGHT_GUI or M.LEFT_SHIFT, K.letter('s')))
         assertEquals("F12", ShortcutStore.formatCombo(0, K.f(12)))
         assertEquals("0x65", ShortcutStore.formatCombo(0, 0x65))
+        assertEquals("Win⌘", ShortcutStore.formatCombo(M.LEFT_GUI, 0))
     }
 }

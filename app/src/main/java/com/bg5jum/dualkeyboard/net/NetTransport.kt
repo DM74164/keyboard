@@ -87,9 +87,13 @@ object NetTransport : HidTransport {
     fun removeListener(l: (Status) -> Unit) { listeners -= l }
 
     private fun setStatus(gen: Int, s: Status) {
-        if (gen != generation) return
-        status = s
-        main.post { listeners.toList().forEach { it(s) } }
+        synchronized(connLock) {
+            if (gen != generation) return
+            status = s
+        }
+        main.post {
+            if (gen == generation) listeners.toList().forEach { it(s) }
+        }
     }
 
     override val isConnected get() = status is Status.Connected
@@ -124,20 +128,23 @@ object NetTransport : HidTransport {
     }
 
     fun disconnect() {
+        val gen: Int
         val oldSocket: Socket?
         val oldThread: Thread?
         synchronized(connLock) {
-            generation++
+            gen = ++generation
             oldSocket = activeSocket
             oldThread = activeThread
             activeSocket = null
             activeThread = null
             activeQueue = null
+            status = Status.Idle
         }
         runCatching { oldSocket?.close() }
         oldThread?.interrupt()
-        status = Status.Idle
-        main.post { listeners.toList().forEach { it(Status.Idle) } }
+        main.post {
+            if (gen == generation) listeners.toList().forEach { it(Status.Idle) }
+        }
     }
 
     override fun close() = disconnect()

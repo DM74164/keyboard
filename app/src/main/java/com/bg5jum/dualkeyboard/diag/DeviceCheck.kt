@@ -67,9 +67,7 @@ class DeviceCheck(context: Context) {
             if (adv && adapter.isMultipleAdvertisementSupported) "✓ 支持 BLE 外设广播，BLE 模式可用"
             else "✗ 不支持 BLE 外设广播（advertiser=$adv）",
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            log("扩展广播：${adapter.isLeExtendedAdvertisingSupported}，2M PHY：${adapter.isLe2MPhySupported}")
-        }
+        log("扩展广播：${adapter.isLeExtendedAdvertisingSupported}，2M PHY：${adapter.isLe2MPhySupported}")
         val nameBytes = adapter.name?.toByteArray(Charsets.UTF_8)?.size ?: 0
         log("蓝牙名称占 $nameBytes 字节" + if (nameBytes > 29) "，超过广播上限 29，电脑上可能显示为无名设备，建议改短" else "")
     }

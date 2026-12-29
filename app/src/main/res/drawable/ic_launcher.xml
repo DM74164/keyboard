@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- 背景圆角卡片 -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M10,4 L38,4 A6,6 0 0,1 44,10 L44,38 A6,6 0 0,1 38,44 L10,44 A6,6 0 0,1 4,38 L4,10 A6,6 0 0,1 10,4 Z" />
+    <!-- 键盘外框 -->
+    <path
+        android:fillColor="#334155"
+        android:pathData="M9,14 L39,14 A2,2 0 0,1 41,16 L41,32 A2,2 0 0,1 39,34 L9,34 A2,2 0 0,1 7,32 L7,16 A2,2 0 0,1 9,14 Z" />
+    <!-- 键帽第一排 -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M10,17h4v4h-4z M16,17h4v4h-4z M22,17h4v4h-4z M28,17h4v4h-4z M34,17h4v4h-4z" />
+    <!-- 键帽第二排 -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M11,23h4v4h-4z M17,23h4v4h-4z M23,23h4v4h-4z M29,23h4v4h-4z M35,23h3v4h-3z" />
+    <!-- 空格键（强调色） -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M15,29h18v3h-18z" />
+</vector>

@@ -188,10 +188,7 @@ func (s *Server) handle(raw net.Conn) {
 		writeJSON(conn, helloReply{Error: "缺少设备标识（id）"})
 		return
 	}
-	device := strings.TrimSpace(h.Device)
-	if device == "" {
-		device = "手机"
-	}
+	device := sanitizeDeviceName(h.Device)
 	reply := helloReply{OK: true, Name: s.Name}
 	switch {
 	case s.Store.check(phoneID, h.Token):
@@ -285,6 +282,26 @@ func writeJSON(w io.Writer, v any) error {
 	b, _ := json.Marshal(v)
 	_, err := fmt.Fprintf(w, "%s\n", b)
 	return err
+}
+
+// sanitizeDeviceName 清除控制字符与 ANSI 转义序列，避免局域网设备名污染终端日志。
+func sanitizeDeviceName(raw string) string {
+	var b strings.Builder
+	count := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if count >= 64 {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	if b.Len() == 0 {
+		return "手机"
+	}
+	return b.String()
 }
 
 // ---------- 局域网发现 ----------

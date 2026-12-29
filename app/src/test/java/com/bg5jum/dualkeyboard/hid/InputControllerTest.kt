@@ -93,6 +93,28 @@ class InputControllerTest {
         assertArrayEquals(byteArrayOf(0, 0), media[1].second)
     }
 
+    @Test fun sendExactComboIgnoresLockedModifiersAndAvoidsUiCallback() {
+        c.toggleModifier(Modifier.LEFT_SHIFT)
+        c.toggleModifier(Modifier.LEFT_SHIFT) // locked Shift
+        c.toggleModifier(Modifier.LEFT_CTRL)  // latched Ctrl
+        var callbackCalls = 0
+        c.onModifiersChanged = { _, _ -> callbackCalls++ }
+        t.sent.clear()
+
+        // 宏发送精确小写 w，不应叠加已锁定的 Shift / 单次 Ctrl，也不触发 UI 回调
+        c.sendExactCombo(0, KeyCodes.letter('w'))
+        val kbds = t.sent.filter { it.first == HidDescriptor.ID_KEYBOARD }
+        assertEquals(2, kbds.size)
+        assertArrayEquals(byteArrayOf(0, 0, KeyCodes.letter('w').toByte(), 0, 0, 0, 0, 0), kbds[0].second)
+        assertEquals((Modifier.LEFT_SHIFT or Modifier.LEFT_CTRL).toByte(), kbds[1].second[0])
+        assertEquals(0, callbackCalls)
+
+        // 单修饰键轻按（如 key Win 打开开始菜单）
+        t.sent.clear()
+        c.sendExactCombo(Modifier.LEFT_GUI, 0)
+        assertArrayEquals(byteArrayOf(Modifier.LEFT_GUI.toByte(), 0, 0, 0, 0, 0, 0, 0), t.sent[0].second)
+    }
+
     @Test fun keyCodes() {
         assertEquals(0x04, KeyCodes.letter('A'))
         assertEquals(0x1D, KeyCodes.letter('z'))

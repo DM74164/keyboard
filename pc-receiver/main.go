@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -189,5 +188,6 @@ func localIPv4() []string {
 }
 
 func isPrivate(s string) bool {
-	return strings.HasPrefix(s, "192.168.") || strings.HasPrefix(s, "10.") || net.ParseIP(s).IsPrivate()
+	ip := net.ParseIP(s)
+	return ip != nil && ip.IsPrivate()
 }

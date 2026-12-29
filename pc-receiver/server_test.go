@@ -247,3 +247,22 @@ func TestDiscovery(t *testing.T) {
 		t.Fatalf("bad reply %s", buf[:n])
 	}
 }
+
+func TestSanitizeDeviceNameAndIsPrivate(t *testing.T) {
+	if got := sanitizeDeviceName("  My\x1b[31mPhone\r\n  "); got != "My[31mPhone" {
+		t.Fatalf("unexpected sanitized name: %q", got)
+	}
+	if got := sanitizeDeviceName("\x00\x07\r\n"); got != "手机" {
+		t.Fatalf("control-only name got %q want 手机", got)
+	}
+	long := ""
+	for i := 0; i < 100; i++ {
+		long += "中"
+	}
+	if got := len([]rune(sanitizeDeviceName(long))); got != 64 {
+		t.Fatalf("truncated rune len got %d want 64", got)
+	}
+	if !isPrivate("192.168.1.5") || !isPrivate("10.0.0.1") || isPrivate("8.8.8.8") || isPrivate("not-an-ip") {
+		t.Fatal("isPrivate check failed")
+	}
+}

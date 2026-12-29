@@ -98,8 +98,10 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
         )
         input.onReleasedAll = {
-            keyboardView.resetPressed()
-            mouseButtonBackgrounds.forEach { it.setColor(BTN) }
+            runOnUiThread {
+                keyboardView.resetPressed()
+                mouseButtonBackgrounds.forEach { it.setColor(BTN) }
+            }
         }
 
         findViewById<Button>(R.id.connect).setOnClickListener { showConnectDialog() }
@@ -113,7 +115,6 @@ class MainActivity : AppCompatActivity() {
             applyViewMode((viewMode + 1) % 3, persist = true)
         }
 
-        applyAppSettings()
         startCurrentMode()
     }
 
@@ -148,6 +149,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        input.releaseAll()
         keyboardView.onScreenConfigChanged()
     }
 
@@ -322,7 +324,8 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(code, perms, results)
         if (code != REQ_BT) return
         // 通知权限可以拒绝，只要求蓝牙权限
-        val btOk = perms.indices.filter { perms[it] != Manifest.permission.POST_NOTIFICATIONS }
+        val notifPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else null
+        val btOk = perms.indices.filter { perms[it] != notifPerm }
             .all { results.getOrNull(it) == PackageManager.PERMISSION_GRANTED }
         if (btOk && TransportMode.current.isBluetooth) {
             HidService.start(this)
@@ -557,8 +560,14 @@ class MainActivity : AppCompatActivity() {
             .setTitle("忘记哪台电脑？")
             .setItems(saved.map { "${it.name}（${it.host}）" }.toTypedArray()) { _, i ->
                 val pc = saved[i]
-                val cur = NetTransport.status
-                if (cur is NetTransport.Status.Connected && cur.pc.fp == pc.fp) NetTransport.disconnect()
+                val curFp = when (val cur = NetTransport.status) {
+                    is NetTransport.Status.Connected -> cur.pc.fp
+                    is NetTransport.Status.Connecting -> cur.pc.fp
+                    is NetTransport.Status.NeedCode -> cur.pc.fp
+                    is NetTransport.Status.Failed -> cur.pc?.fp
+                    NetTransport.Status.Idle -> null
+                }
+                if (curFp != null && curFp == pc.fp) NetTransport.disconnect()
                 PcStore.remove(this, pc)
                 toast("已忘记 ${pc.name}。电脑端如需删除配对，运行接收程序时加参数 -unpair-all")
             }

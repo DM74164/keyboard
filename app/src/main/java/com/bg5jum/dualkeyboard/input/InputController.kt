@@ -61,15 +61,26 @@ class InputController(private val transport: () -> HidTransport?) {
         onModifiersChanged?.invoke(latched, locked)
     }
 
-    /** 发送一次组合键（快捷键），例如 Ctrl+C。保留当前已按普通键，触发后清理单次修饰键。 */
+    /** 发送一次组合键（快捷键），例如 Ctrl+C。会叠加当前修饰键，并在触发后清理单次修饰键。 */
     @Synchronized
     fun combo(mods: Int, usage: Int) {
-        val combinedKeys = (pressed + usage).toList()
-        send(HidDescriptor.ID_KEYBOARD, HidReports.keyboard(modifiers or mods, combinedKeys))
+        val keys = if (usage == 0) pressed.toList() else (pressed + usage).toList()
+        send(HidDescriptor.ID_KEYBOARD, HidReports.keyboard(modifiers or mods, keys))
         val hadLatched = latched != 0
         if (pressed.isEmpty() && hadLatched) latched = 0
         sendKeyboard()
         if (pressed.isEmpty() && hadLatched) onModifiersChanged?.invoke(latched, locked)
+    }
+
+    /**
+     * 发送精确组合键（供后台宏序列使用）：
+     * 不受当前锁定/单次修饰键干扰，支持单修饰键轻按（usage == 0），且不从后台线程触发 UI 修饰键回调。
+     */
+    @Synchronized
+    fun sendExactCombo(mods: Int, usage: Int) {
+        val keys = if (usage == 0) emptyList() else listOf(usage)
+        send(HidDescriptor.ID_KEYBOARD, HidReports.keyboard(mods, keys))
+        sendKeyboard()
     }
 
     /** 松开所有按键，断开连接或切换界面时调用，避免电脑端卡键。 */

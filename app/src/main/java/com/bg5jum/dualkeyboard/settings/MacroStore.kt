@@ -56,6 +56,8 @@ object MacroStore {
         put("right", K.RIGHT)
         put("spc", K.SPACE)
         put("caps", K.CAPS_LOCK)
+        put("plus", K.EQUAL)
+        put("+", K.EQUAL)
     }
 
     private val mediaByName: Map<String, Int> = mapOf(
@@ -118,37 +120,44 @@ object MacroStore {
     fun parseScript(script: String): ParseResult {
         val steps = mutableListOf<MacroStep>()
         script.lines().forEachIndexed { idx, raw ->
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
+            val noCr = raw.trimEnd('\r')
+            val trimmedStart = noCr.trimStart()
+            if (trimmedStart.isEmpty() || trimmedStart.startsWith("#")) return@forEachIndexed
             if (steps.size >= MAX_STEPS) {
                 return ParseResult(emptyList(), "第 ${idx + 1} 行：宏步骤不能超过 $MAX_STEPS 条")
             }
-            val space = line.indexOf(' ')
-            val cmd = (if (space < 0) line else line.substring(0, space)).lowercase()
-            val arg = if (space < 0) "" else line.substring(space + 1)
+            val space = trimmedStart.indexOf(' ')
+            val cmd = (if (space < 0) trimmedStart else trimmedStart.substring(0, space)).lowercase()
+            val rawArg = if (space < 0) "" else trimmedStart.substring(space + 1)
 
             when (cmd) {
                 "text" -> {
-                    if (arg.isEmpty()) return ParseResult(emptyList(), "第 ${idx + 1} 行：text 后缺少输入内容")
-                    steps += MacroStep.TypeText(arg)
+                    // 保留 text 末尾空格（例如 `text sudo `），同时校验均为可映射的 ASCII 字符
+                    if (rawArg.isEmpty()) return ParseResult(emptyList(), "第 ${idx + 1} 行：text 后缺少输入内容")
+                    val badChar = rawArg.firstOrNull { K.fromAscii(it) == null }
+                    if (badChar != null) {
+                        return ParseResult(emptyList(), "第 ${idx + 1} 行：text 含不支持的字符 \"$badChar\"（仅支持英文、数字和常见 ASCII 符号）")
+                    }
+                    steps += MacroStep.TypeText(rawArg)
                 }
                 "wait", "delay", "sleep" -> {
-                    val ms = arg.trim().toIntOrNull()
+                    val ms = rawArg.trim().toIntOrNull()
                         ?: return ParseResult(emptyList(), "第 ${idx + 1} 行：wait 需填写毫秒数字")
                     steps += MacroStep.Delay(ms.coerceIn(MIN_DELAY_MS, MAX_DELAY_MS))
                 }
                 "media" -> {
-                    val u = mediaByName[arg.trim().lowercase()]
-                        ?: return ParseResult(emptyList(), "第 ${idx + 1} 行：不支持的多媒体键 \"${arg.trim()}\"")
+                    val u = mediaByName[rawArg.trim().lowercase()]
+                        ?: return ParseResult(emptyList(), "第 ${idx + 1} 行：不支持的多媒体键 \"${rawArg.trim()}\"")
                     steps += MacroStep.Media(u)
                 }
                 "key", "combo" -> {
-                    val combo = parseCombo(arg.trim())
-                        ?: return ParseResult(emptyList(), "第 ${idx + 1} 行：无法解析组合键 \"${arg.trim()}\"")
+                    val combo = parseCombo(rawArg.trim())
+                        ?: return ParseResult(emptyList(), "第 ${idx + 1} 行：无法解析组合键 \"${rawArg.trim()}\"")
                     steps += combo
                 }
                 else -> {
-                    // 省略 key 前缀，直接写 Ctrl+C / Enter 等
+                    // 省略 key 前缀，直接写 Ctrl+C / Win / Enter 等
+                    val line = trimmedStart.trimEnd()
                     val combo = parseCombo(line)
                         ?: return ParseResult(emptyList(), "第 ${idx + 1} 行：无法识别指令 \"$line\"")
                     steps += combo
@@ -184,13 +193,20 @@ object MacroStore {
             if (modBit != 0 && !isLast) {
                 mods = mods or modBit
             } else if (isLast) {
-                usage = keyByName[t] ?: parseHexUsage(t)
-                if (usage == null) return null
+                if (modBit != 0) {
+                    // 支持单独轻按修饰键（如 `key Win` 打开开始菜单）
+                    mods = mods or modBit
+                    usage = 0
+                } else {
+                    usage = keyByName[t] ?: parseHexUsage(t)
+                    if (usage == null) return null
+                }
             } else {
                 return null
             }
         }
         val u = usage ?: return null
+        if (mods == 0 && u == 0) return null
         return MacroStep.Combo(mods, u)
     }
 

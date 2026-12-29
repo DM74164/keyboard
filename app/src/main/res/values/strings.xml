@@ -9,4 +9,21 @@
     <string name="view_keyboard">仅键盘</string>
     <string name="view_touchpad">仅触控板</string>
     <string name="show_log">查看运行日志</string>
+
+    <string name="settings_section_touchpad">触控板</string>
+    <string name="settings_sensitivity">指针灵敏度</string>
+    <string name="settings_scroll_speed">双指滚动速度</string>
+    <string name="settings_natural_scroll">自然滚动方向</string>
+    <string name="settings_tap_to_click">轻点点击（单指左键 / 双指右键）</string>
+    <string name="settings_section_keyboard">键盘与界面</string>
+    <string name="settings_layout_mode">键盘布局模式</string>
+    <string name="settings_key_height">按键高度</string>
+    <string name="settings_show_toolbar">显示多媒体与快捷键工具栏</string>
+    <string name="settings_haptic">按键震动反馈</string>
+    <string name="settings_keep_screen_on">保持屏幕常亮</string>
+    <string name="settings_section_shortcuts">自定义快捷键（点击编辑或删除）</string>
+    <string name="settings_add_shortcut">新增快捷键</string>
+    <string name="settings_section_macros">自定义宏序列（点击编辑或删除）</string>
+    <string name="settings_add_macro">新增宏序列</string>
+    <string name="settings_reset_defaults">恢复默认</string>
 </resources>

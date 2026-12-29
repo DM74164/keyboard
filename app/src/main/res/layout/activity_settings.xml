@@ -22,7 +22,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="触控板"
+            android:text="@string/settings_section_touchpad"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -34,12 +34,11 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="指针灵敏度" />
+                android:text="@string/settings_sensitivity" />
             <TextView
                 android:id="@+id/sensitivityValue"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="1.0x" />
+                android:layout_height="wrap_content" />
         </LinearLayout>
 
         <SeekBar
@@ -57,12 +56,11 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="双指滚动速度" />
+                android:text="@string/settings_scroll_speed" />
             <TextView
                 android:id="@+id/scrollSpeedValue"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="1.0x" />
+                android:layout_height="wrap_content" />
         </LinearLayout>
 
         <SeekBar
@@ -76,21 +74,21 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="自然滚动方向" />
+            android:text="@string/settings_natural_scroll" />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/tapToClickSwitch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="20dp"
-            android:text="轻点点击（单指左键 / 双指右键）" />
+            android:text="@string/settings_tap_to_click" />
 
         <!-- 键盘与界面 -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="键盘与界面"
+            android:text="@string/settings_section_keyboard"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -103,7 +101,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="12dp"
-                android:text="键盘布局模式" />
+                android:text="@string/settings_layout_mode" />
             <Spinner
                 android:id="@+id/keyboardLayoutSpinner"
                 android:layout_width="0dp"
@@ -120,12 +118,11 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="按键高度" />
+                android:text="@string/settings_key_height" />
             <TextView
                 android:id="@+id/keyHeightValue"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="44 dp" />
+                android:layout_height="wrap_content" />
         </LinearLayout>
 
         <SeekBar
@@ -139,28 +136,28 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="显示多媒体与快捷键工具栏" />
+            android:text="@string/settings_show_toolbar" />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/hapticSwitch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="按键震动反馈" />
+            android:text="@string/settings_haptic" />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/keepScreenOnSwitch"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="20dp"
-            android:text="保持屏幕常亮" />
+            android:text="@string/settings_keep_screen_on" />
 
         <!-- 自定义快捷键 -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp"
-            android:text="自定义快捷键（点击编辑或删除）"
+            android:text="@string/settings_section_shortcuts"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -170,6 +167,7 @@
             android:orientation="vertical" />
 
         <LinearLayout
+            style="?android:attr/buttonBarStyle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -177,18 +175,19 @@
 
             <Button
                 android:id="@+id/addShortcutBtn"
+                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="新增快捷键" />
+                android:text="@string/settings_add_shortcut" />
 
             <Button
                 android:id="@+id/resetShortcutsBtn"
-                style="@style/Widget.AppCompat.Button.Borderless.Colored"
+                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="恢复默认" />
+                android:text="@string/settings_reset_defaults" />
         </LinearLayout>
 
         <!-- 自定义宏序列 -->
@@ -197,7 +196,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:layout_marginBottom="8dp"
-            android:text="自定义宏序列（点击编辑或删除）"
+            android:text="@string/settings_section_macros"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -207,6 +206,7 @@
             android:orientation="vertical" />
 
         <LinearLayout
+            style="?android:attr/buttonBarStyle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -214,18 +214,19 @@
 
             <Button
                 android:id="@+id/addMacroBtn"
+                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="新增宏序列" />
+                android:text="@string/settings_add_macro" />
 
             <Button
                 android:id="@+id/resetMacrosBtn"
-                style="@style/Widget.AppCompat.Button.Borderless.Colored"
+                style="?android:attr/buttonBarButtonStyle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="恢复默认" />
+                android:text="@string/settings_reset_defaults" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

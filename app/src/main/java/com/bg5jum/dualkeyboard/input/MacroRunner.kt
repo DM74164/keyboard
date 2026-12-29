@@ -44,14 +44,14 @@ class MacroRunner(
                 if (gen != generation.get() || Thread.currentThread().isInterrupted) return
                 when (step) {
                     is MacroStep.Combo -> {
-                        input.combo(step.modifiers, step.usage)
+                        input.sendExactCombo(step.modifiers, step.usage)
                         sleepFn(COMBO_PACE_MS)
                     }
                     is MacroStep.TypeText -> {
                         for (ch in step.text) {
                             if (gen != generation.get() || Thread.currentThread().isInterrupted) return
                             val mapped = KeyCodes.fromAscii(ch) ?: continue
-                            input.combo(mapped.first, mapped.second)
+                            input.sendExactCombo(mapped.first, mapped.second)
                             sleepFn(CHAR_PACE_MS)
                         }
                     }

@@ -32,9 +32,9 @@ object BluetoothHidTransport : HidTransport {
     private val main = Handler(Looper.getMainLooper())
 
     private var adapter: BluetoothAdapter? = null
-    private var hid: BluetoothHidDevice? = null
-    var host: BluetoothDevice? = null; private set
-    var state = State.IDLE; private set
+    @Volatile private var hid: BluetoothHidDevice? = null
+    @Volatile var host: BluetoothDevice? = null; private set
+    @Volatile var state = State.IDLE; private set
 
     /** 用户选择的电脑；意外断开时自动重连它。 */
     private var wanted: BluetoothDevice? = null
@@ -71,6 +71,7 @@ object BluetoothHidTransport : HidTransport {
     fun start(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        reRegisterCount = 0
         ensureStateReceiver(ctx)
         if (hid != null) { if (!registered) register(ctx); return }
         if (state == State.REGISTERING) return
@@ -319,6 +320,7 @@ object BluetoothHidTransport : HidTransport {
 
     override fun close() {
         keepRegistered = false
+        reRegisterCount = 0
         disconnect()
         releaseProxy()
     }

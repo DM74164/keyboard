@@ -48,10 +48,12 @@ object UsbHidTransport : HidTransport {
     fun addListener(l: (Status) -> Unit) { listeners += l; l(status) }
     fun removeListener(l: (Status) -> Unit) { listeners -= l }
 
-    private fun setStatus(s: Status) {
-        if (s == status) return
+    private fun setStatus(gen: Int, s: Status) {
+        if (gen != generation || s == status) return
         status = s
-        main.post { listeners.toList().forEach { it(s) } }
+        main.post {
+            if (gen == generation) listeners.toList().forEach { it(s) }
+        }
     }
 
     override val isConnected get() = status is Status.Ready && writers.isNotEmpty()
@@ -59,18 +61,17 @@ object UsbHidTransport : HidTransport {
     fun start(context: Context) {
         if (status == Status.Starting || status is Status.Ready) return
         val gen = ++generation
-        setStatus(Status.Starting)
+        setStatus(gen, Status.Starting)
         val ctx = context.applicationContext
         lifecycleExec.execute {
             if (gen != generation) return@execute
             val r = UsbGadget.setup(ctx)
             BtLog.i("[USB] setup ok=${r.ok}\n${r.log}")
             if (gen != generation) {
-                // 启动期间用户已切换或停止，立即清理
                 return@execute
             }
             if (!r.ok) {
-                setStatus(Status.Failed(if (r.log.contains("su")) "需要 root 授权" else "创建 USB HID 失败，详见检测 → 日志"))
+                setStatus(gen, Status.Failed(if (r.log.contains("su")) "需要 root 授权" else "创建 USB HID 失败，详见检测 → 日志"))
                 return@execute
             }
             udc = r.udc
@@ -87,7 +88,7 @@ object UsbHidTransport : HidTransport {
                 stopWriters()
                 return@execute
             }
-            setStatus(Status.Ready(hostConfigured()))
+            setStatus(gen, Status.Ready(hostConfigured()))
             startPoller(gen)
         }
     }
@@ -100,32 +101,42 @@ object UsbHidTransport : HidTransport {
     private fun startWriter(w: Writer) {
         w.thread = thread(name = "hidg-${w.dev}", isDaemon = true) {
             var fullBlock = true
-            while (w.running) {
-                val p = try {
-                    spawnDd(w, fullBlock)
-                } catch (e: Exception) {
-                    BtLog.i("[USB] 启动 dd ${w.dev} 失败：${e.message}")
-                    Thread.sleep(1000)
-                    continue
-                }
-                // 不支持 iflag=fullblock 的 dd 会立即退出，改用普通模式
-                if (p.waitFor(400, TimeUnit.MILLISECONDS)) {
-                    if (fullBlock) { fullBlock = false; continue }
-                    BtLog.i("[USB] dd ${w.dev} 退出 code=${p.exitValue()}，1 秒后重试")
-                    Thread.sleep(1000); continue
-                }
-                w.process = p
-                BtLog.i("[USB] ${w.dev} 写入进程已启动（fullblock=$fullBlock）")
-                val out: OutputStream = p.outputStream
-                try {
-                    while (w.running) {
-                        val frame = w.queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
-                        out.write(frame); out.flush()
+            try {
+                while (w.running && !Thread.currentThread().isInterrupted) {
+                    val p = try {
+                        spawnDd(w, fullBlock)
+                    } catch (e: Exception) {
+                        if (!w.running) break
+                        BtLog.i("[USB] 启动 dd ${w.dev} 失败：${e.message}")
+                        Thread.sleep(1000)
+                        continue
                     }
-                } catch (e: Exception) {
-                    if (w.running) BtLog.i("[USB] ${w.dev} 写入中断：${e.message}")
+                    try {
+                        // 不支持 iflag=fullblock 的 dd 会立即退出，改用普通模式
+                        if (p.waitFor(400, TimeUnit.MILLISECONDS)) {
+                            if (fullBlock) { fullBlock = false; continue }
+                            if (!w.running) break
+                            BtLog.i("[USB] dd ${w.dev} 退出 code=${p.exitValue()}，1 秒后重试")
+                            Thread.sleep(1000); continue
+                        }
+                        w.process = p
+                        BtLog.i("[USB] ${w.dev} 写入进程已启动（fullblock=$fullBlock）")
+                        val out: OutputStream = p.outputStream
+                        try {
+                            while (w.running) {
+                                val frame = w.queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                                out.write(frame); out.flush()
+                            }
+                        } catch (e: Exception) {
+                            if (w.running && e !is InterruptedException) BtLog.i("[USB] ${w.dev} 写入中断：${e.message}")
+                        }
+                    } finally {
+                        if (w.process === p) w.process = null
+                        p.destroy()
+                    }
                 }
-                p.destroy()
+            } catch (_: InterruptedException) {
+                // stopWriters 主动中断，安静退出
             }
         }
     }
@@ -135,7 +146,7 @@ object UsbHidTransport : HidTransport {
         poller?.interrupt()
         poller = thread(name = "usb-poll-$gen", isDaemon = true) {
             while (gen == generation && status is Status.Ready) {
-                setStatus(Status.Ready(hostConfigured()))
+                setStatus(gen, Status.Ready(hostConfigured()))
                 try {
                     Thread.sleep(2000)
                 } catch (_: InterruptedException) {
@@ -169,9 +180,9 @@ object UsbHidTransport : HidTransport {
 
     /** 停止写入；restoreUsb 为 true 时移除 HID 功能，恢复原 USB 配置。 */
     fun stop(restoreUsb: Boolean) {
-        generation++
+        val gen = ++generation
         stopWriters()
-        setStatus(Status.Off)
+        setStatus(gen, Status.Off)
         if (restoreUsb) {
             lifecycleExec.execute {
                 BtLog.i("[USB] teardown\n${UsbGadget.teardown()}")

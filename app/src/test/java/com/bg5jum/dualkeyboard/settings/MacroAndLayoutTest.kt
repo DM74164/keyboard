@@ -67,6 +67,22 @@ class MacroAndLayoutTest {
         assertNotNull(MacroStore.parseScript("media unknown").error)
         assertNotNull(MacroStore.parseScript("key Ctrl+NotAKey").error)
         assertNotNull(MacroStore.parseScript("text ").error)
+        assertNotNull(MacroStore.parseScript("text 你好").error)
+
+        // 保留 text 末尾空格、支持 Ctrl++ 与单独修饰键 Win
+        val special = MacroStore.parseScript("text sudo \nkey Ctrl++\nkey Win")
+        assertNull(special.error)
+        assertEquals(
+            listOf(
+                MacroStep.TypeText("sudo "),
+                MacroStep.Combo(Modifier.LEFT_CTRL, KeyCodes.EQUAL),
+                MacroStep.Combo(Modifier.LEFT_GUI, 0),
+            ),
+            special.steps,
+        )
+        val roundTripped = MacroStore.parseScript(MacroStore.formatScript(special.steps))
+        assertNull(roundTripped.error)
+        assertEquals(special.steps, roundTripped.steps)
     }
 
     @Test

@@ -46,13 +46,13 @@ object BleHidTransport : HidTransport {
 
     private var appContext: Context? = null
     private var adapter: BluetoothAdapter? = null
-    private var server: BluetoothGattServer? = null
+    @Volatile private var server: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var advertising = false
     private var advertiseWithName = true
 
-    var host: BluetoothDevice? = null; private set
-    var state = State.IDLE; private set
+    @Volatile var host: BluetoothDevice? = null; private set
+    @Volatile var state = State.IDLE; private set
 
     private val listeners = mutableSetOf<(State) -> Unit>()
     fun addListener(l: (State) -> Unit) { listeners += l; l(state) }
@@ -446,7 +446,11 @@ object BleHidTransport : HidTransport {
 
     override fun send(reportId: Byte, payload: ByteArray): Boolean {
         if (host == null) return false
-        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { send(reportId, payload) }; return true }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            val copy = payload.copyOf()
+            main.post { send(reportId, copy) }
+            return true
+        }
         val last = queue.lastOrNull()
         if (reportId == HidDescriptor.ID_MOUSE && last != null && last.id == HidDescriptor.ID_MOUSE &&
             canMerge(last.data, payload)

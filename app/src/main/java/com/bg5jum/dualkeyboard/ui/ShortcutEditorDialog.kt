@@ -5,6 +5,7 @@ import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -62,9 +63,10 @@ object ShortcutEditorDialog {
         }
         root.addView(spinner)
 
+        val scroll = ScrollView(context).apply { addView(root) }
         val builder = AlertDialog.Builder(context)
             .setTitle(if (existing == null) "新增快捷键" else "编辑快捷键")
-            .setView(root)
+            .setView(scroll)
             .setPositiveButton("保存") { _, _ ->
                 var selectedMods = 0
                 if (cbCtrl.isChecked) selectedMods = selectedMods or M.LEFT_CTRL

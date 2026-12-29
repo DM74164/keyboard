@@ -8,6 +8,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -74,15 +75,16 @@ object MacroEditorDialog {
         root.addView(scriptInput)
 
         val tip = TextView(context).apply {
-            text = "语法：key 组合键 / text ASCII文本 / wait 毫秒 / media play|next|prev|mute|vol+|vol-"
+            text = "语法：key 组合键(支持 Win / Ctrl++) / text ASCII文本 / wait 毫秒 / media play|next|prev|mute|vol+|vol-"
             textSize = 11f
             setPadding(0, (4 * density).toInt(), 0, 0)
         }
         root.addView(tip)
 
+        val scroll = ScrollView(context).apply { addView(root) }
         val builder = AlertDialog.Builder(context)
             .setTitle(if (existing == null) "新增宏序列" else "编辑宏序列")
-            .setView(root)
+            .setView(scroll)
             .setPositiveButton("保存", null)
             .setNegativeButton("取消", null)
 

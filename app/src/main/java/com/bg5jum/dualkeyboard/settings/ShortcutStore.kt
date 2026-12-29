@@ -82,7 +82,9 @@ object ShortcutStore {
         if (modifiers and (M.LEFT_SHIFT or M.RIGHT_SHIFT) != 0) parts += "Shift"
         if (modifiers and (M.LEFT_ALT or M.RIGHT_ALT) != 0) parts += "Alt"
         if (modifiers and (M.LEFT_GUI or M.RIGHT_GUI) != 0) parts += "Win⌘"
-        parts += usageNames[usage] ?: "0x%02X".format(usage)
+        if (usage != 0 || parts.isEmpty()) {
+            parts += usageNames[usage] ?: "0x%02X".format(usage)
+        }
         return parts.joinToString("+")
     }
 

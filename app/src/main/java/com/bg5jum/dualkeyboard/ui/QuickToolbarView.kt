@@ -49,7 +49,6 @@ class QuickToolbarView(
         val pad = dp(4)
         setPadding(pad, pad, pad, pad)
         addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        render(ShortcutStore.load(context), MacroStore.load(context))
     }
 
     fun render(shortcuts: List<Shortcut>, macros: List<Macro> = currentMacros) {

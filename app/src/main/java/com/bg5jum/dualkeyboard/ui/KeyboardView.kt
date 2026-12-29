@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -103,7 +104,7 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
 
     /** 复位所有普通键的按下视觉状态（如 onPause 调用 releaseAll 时）。 */
     fun resetPressed() {
-        normalKeyBackgrounds.forEach { it.setColor(KEY_COLOR) }
+        runOnUi { normalKeyBackgrounds.forEach { it.setColor(KEY_COLOR) } }
     }
 
     /** 应用设置页的按键高度、震动反馈与分体布局模式。 */
@@ -151,7 +152,11 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
             val splitContainer = LinearLayout(context).apply { orientation = HORIZONTAL }
             val leftCol = buildHalfColumn(splitLeftRows, keyHeight, gap, compact)
             val rightCol = buildHalfColumn(splitRightRows, keyHeight, gap, compact)
-            val centerGapWeight = if (widthDp >= 840) 3.4f else 2.2f
+            val centerGapWeight = when {
+                compact -> 1.0f
+                widthDp >= 840 -> 3.4f
+                else -> 2.2f
+            }
             splitContainer.addView(leftCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 7.0f))
             splitContainer.addView(View(context), LayoutParams(0, LayoutParams.MATCH_PARENT, centerGapWeight))
             splitContainer.addView(rightCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 8.0f))
@@ -218,15 +223,21 @@ class KeyboardView(context: Context, private val input: InputController) : Linea
     }
 
     private fun refreshModifiers(latched: Int, locked: Int) {
-        modifierKeys.forEach { (bit, bg) ->
-            bg.setColor(
-                when {
-                    locked and bit != 0 -> LOCKED_COLOR
-                    latched and bit != 0 -> LATCHED_COLOR
-                    else -> KEY_COLOR
-                },
-            )
+        runOnUi {
+            modifierKeys.forEach { (bit, bg) ->
+                bg.setColor(
+                    when {
+                        locked and bit != 0 -> LOCKED_COLOR
+                        latched and bit != 0 -> LATCHED_COLOR
+                        else -> KEY_COLOR
+                    },
+                )
+            }
         }
+    }
+
+    private fun runOnUi(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block() else post(block)
     }
 
     private fun keyBackground(color: Int) = GradientDrawable().apply {
