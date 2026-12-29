@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -32,12 +33,14 @@ import com.bg5jum.dualkeyboard.bt.HidService
 import com.bg5jum.dualkeyboard.diag.DiagnosticsActivity
 import com.bg5jum.dualkeyboard.hid.MouseButton
 import com.bg5jum.dualkeyboard.input.InputController
+import com.bg5jum.dualkeyboard.input.MacroRunner
 import com.bg5jum.dualkeyboard.net.NetDiscovery
 import com.bg5jum.dualkeyboard.net.NetTransport
 import com.bg5jum.dualkeyboard.net.Pc
 import com.bg5jum.dualkeyboard.net.PcStore
 import com.bg5jum.dualkeyboard.net.parseHostPort
 import com.bg5jum.dualkeyboard.settings.AppSettings
+import com.bg5jum.dualkeyboard.settings.MacroStore
 import com.bg5jum.dualkeyboard.settings.ShortcutStore
 import com.bg5jum.dualkeyboard.transport.TransportMode
 import com.bg5jum.dualkeyboard.ui.KeyboardView
@@ -51,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private val bt = BluetoothHidTransport
     private val ble = BleHidTransport
     private val input = InputController { TransportMode.current.transport() }
+    private val macroRunner = MacroRunner(input)
 
     private lateinit var status: TextView
     private lateinit var pointerArea: View
@@ -83,7 +87,7 @@ class MainActivity : AppCompatActivity() {
         keyboardContainer = findViewById(R.id.keyboardContainer)
         viewModeButton = findViewById(R.id.viewMode)
         buildPointerArea(findViewById(R.id.pointerArea))
-        quickToolbar = QuickToolbarView(this, input)
+        quickToolbar = QuickToolbarView(this, input, macroRunner)
         toolbarContainer.addView(
             quickToolbar,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT),
@@ -137,11 +141,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        macroRunner.cancel()
         input.releaseAll()
         super.onPause()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        keyboardView.onScreenConfigChanged()
+    }
+
     override fun onDestroy() {
+        macroRunner.cancel()
         dismissCodeDialog()
         super.onDestroy()
     }
@@ -190,9 +201,9 @@ class MainActivity : AppCompatActivity() {
         touchpadView.scrollSpeed = s.scrollSpeed
         touchpadView.naturalScroll = s.naturalScroll
         touchpadView.tapToClick = s.tapToClick
-        keyboardView.applySettings(s.keyboardKeyHeightDp, s.hapticFeedback)
+        keyboardView.applySettings(s.keyboardKeyHeightDp, s.hapticFeedback, s.keyboardLayoutMode)
         quickToolbar.hapticEnabled = s.hapticFeedback
-        quickToolbar.render(ShortcutStore.load(this))
+        quickToolbar.render(ShortcutStore.load(this), MacroStore.load(this))
         toolbarContainer.visibility = if (s.showToolbar) View.VISIBLE else View.GONE
         if (s.keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -231,6 +242,7 @@ class MainActivity : AppCompatActivity() {
     private fun switchMode(target: TransportMode) {
         if (TransportMode.current == target) return
         val prev = TransportMode.current
+        macroRunner.cancel()
         input.releaseAll()
         dismissCodeDialog()
         TransportMode.set(this, target)

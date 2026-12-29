@@ -51,6 +51,7 @@ object ConsumerUsage {
     const val PLAY_PAUSE = 0x00CD
     const val NEXT = 0x00B5
     const val PREV = 0x00B6
+    const val STOP = 0x00B7
     const val MUTE = 0x00E2
     const val VOL_UP = 0x00E9
     const val VOL_DOWN = 0x00EA

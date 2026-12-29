@@ -6,16 +6,17 @@ import com.bg5jum.dualkeyboard.hid.HidTransport
 import kotlin.math.roundToInt
 
 /**
- * 把界面操作（按键、修饰键、触控板）转换成 HID 报告。与传输方式无关：
+ * 把界面操作（按键、修饰键、触控板、宏序列）转换成 HID 报告。与传输方式无关：
  * 经典蓝牙、BLE、电脑接收程序和有线 USB 都通过 [transport] 发送。
  *
  * 修饰键点按循环：关 → 单次（按下一个普通键后自动松开）→ 锁定 → 关。
+ * 公开方法线程安全（支持后台宏执行器与主线程界面并发调用）。
  */
 class InputController(private val transport: () -> HidTransport?) {
 
     private val pressed = LinkedHashSet<Int>()
-    var latched = 0; private set
-    var locked = 0; private set
+    @Volatile var latched = 0; private set
+    @Volatile var locked = 0; private set
     private var buttons = 0
     private var remX = 0f
     private var remY = 0f
@@ -23,20 +24,22 @@ class InputController(private val transport: () -> HidTransport?) {
     private var remPan = 0f
 
     /** 修饰键状态变化时回调 (单次, 锁定)，用于刷新按键高亮。 */
-    var onModifiersChanged: ((Int, Int) -> Unit)? = null
+    @Volatile var onModifiersChanged: ((Int, Int) -> Unit)? = null
 
     /** releaseAll 被调用时通知界面复位普通键与鼠标键的按下视觉状态。 */
-    var onReleasedAll: (() -> Unit)? = null
+    @Volatile var onReleasedAll: (() -> Unit)? = null
 
     val modifiers get() = latched or locked
 
     // ---------- 键盘 ----------
 
+    @Synchronized
     fun keyDown(usage: Int) {
         pressed.add(usage)
         sendKeyboard()
     }
 
+    @Synchronized
     fun keyUp(usage: Int) {
         if (!pressed.remove(usage)) return
         sendKeyboard()
@@ -47,6 +50,7 @@ class InputController(private val transport: () -> HidTransport?) {
         }
     }
 
+    @Synchronized
     fun toggleModifier(bit: Int) {
         when {
             locked and bit != 0 -> locked = locked and bit.inv()
@@ -58,6 +62,7 @@ class InputController(private val transport: () -> HidTransport?) {
     }
 
     /** 发送一次组合键（快捷键），例如 Ctrl+C。保留当前已按普通键，触发后清理单次修饰键。 */
+    @Synchronized
     fun combo(mods: Int, usage: Int) {
         val combinedKeys = (pressed + usage).toList()
         send(HidDescriptor.ID_KEYBOARD, HidReports.keyboard(modifiers or mods, combinedKeys))
@@ -68,6 +73,7 @@ class InputController(private val transport: () -> HidTransport?) {
     }
 
     /** 松开所有按键，断开连接或切换界面时调用，避免电脑端卡键。 */
+    @Synchronized
     fun releaseAll() {
         pressed.clear(); latched = 0; locked = 0; buttons = 0
         remX = 0f; remY = 0f; remWheel = 0f; remPan = 0f
@@ -83,6 +89,7 @@ class InputController(private val transport: () -> HidTransport?) {
     // ---------- 鼠标 / 触控板 ----------
 
     /** 相对移动，保留小数余量，慢速移动也不会丢失精度。 */
+    @Synchronized
     fun move(dx: Float, dy: Float) {
         remX += dx; remY += dy
         var ix = remX.toInt(); var iy = remY.toInt()
@@ -95,6 +102,7 @@ class InputController(private val transport: () -> HidTransport?) {
     }
 
     /** 滚动，单位为“格”，可以是小数。vertical 正值向上，horizontal 正值向右。大位移按帧拆分。 */
+    @Synchronized
     fun scroll(vertical: Float, horizontal: Float) {
         remWheel += vertical; remPan += horizontal
         var iw = remWheel.roundToInt()
@@ -108,20 +116,24 @@ class InputController(private val transport: () -> HidTransport?) {
         }
     }
 
+    @Synchronized
     fun buttonDown(button: Int) {
         buttons = buttons or button
         send(HidDescriptor.ID_MOUSE, HidReports.mouse(buttons))
     }
 
+    @Synchronized
     fun buttonUp(button: Int) {
         buttons = buttons and button.inv()
         send(HidDescriptor.ID_MOUSE, HidReports.mouse(buttons))
     }
 
+    @Synchronized
     fun click(button: Int) { buttonDown(button); buttonUp(button) }
 
     // ---------- 多媒体 ----------
 
+    @Synchronized
     fun consumer(usage: Int) {
         send(HidDescriptor.ID_CONSUMER, HidReports.consumer(usage))
         send(HidDescriptor.ID_CONSUMER, HidReports.consumer(0))

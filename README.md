@@ -19,12 +19,23 @@
 1. **可行性检查 + 项目骨架**（完成）：App 内“设备检测”页，`scripts/check_device.sh` 通过 adb 检测
 2. **蓝牙模式**（完成）：经典蓝牙 HID + BLE HOGP 后备、全键盘、触控板手势、鼠标按键
 3. **电脑接收程序 + 有线 USB 模式（root）**（完成）：统一 4 模传输层、三端 `pc-receiver`、USB gadget 创建与恢复
-4. **体验与扩展**（完成）：多媒体键区、可自定义快捷键栏、触控板与键盘布局设置页（后续可按需补充 Release 签名配置）
+4. **体验与扩展**（完成）：多媒体键区、可自定义快捷键栏、多步骤自定义宏序列、横屏分体拇指键盘、触控板与布局设置页、Release R8 混淆与可选签名打包
 
-## 构建
+## 构建与 Release 签名
 
-每次推送 GitHub Actions 会构建 debug APK（artifact `dual-mode-keyboard-debug`）和三端电脑接收程序（artifact `pc-receiver`），在 Actions 页面下载。本地构建：
+每次推送 GitHub Actions 会构建 Debug APK（`dual-mode-keyboard-debug`）、Release APK（`dual-mode-keyboard-release`）和三端电脑接收程序（`pc-receiver`）。本地构建：
 
 ```bash
-./gradlew testDebugUnitTest assembleDebug
+./gradlew testDebugUnitTest assembleDebug assembleRelease
 ```
+
+如需构建**已签名** Release APK，在项目根目录创建 `keystore.properties`（已在 `.gitignore` 中忽略，不会提交）：
+
+```properties
+storeFile=release.keystore
+storePassword=你的库密码
+keyAlias=你的别名
+keyPassword=你的密钥密码
+```
+
+或在 GitHub 仓库 Secrets 中配置 `RELEASE_KEYSTORE_BASE64`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD`，CI 会自动产出签名版 Release APK。
